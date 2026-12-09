@@ -1120,20 +1120,21 @@ function hitung_saldo(array $db): array {
  *                      Saldo awal akun pemasukan BUKAN kas fisik — hanya tercatat di
  *                      Kelola Akun & Laporan Saldo Keuangan — jadi tidak ikut di sini.
  * Cash (Saldo CASH)  = total − total saldo seluruh bank − SALDO AWAL kas khusus
- *                      − PENGELUARAN YANG DICATAT UPJ.
+ *                      + PENGELUARAN YANG DICATAT UPJ (dikembalikan).
  *                      Saldo awal kas khusus (kolom Data Santri / carry-over) bukan
  *                      kas fisik → tidak ikut Saldo CASH. MUTASI kas khusus justru
  *                      ikut: semua kas khusus (setoran & pengeluaran) dicatat lewat
  *                      Cas, jadi masuk menambah & keluar mengurangi Saldo CASH.
- *                      KECUALI pengeluaran yang dicatat lewat halaman UPJ (pencatat=upj)
- *                      selain tarik tunai — pengeluaran UPJ TIDAK mengurangi Saldo CASH
- *                      (tarik tunai UPJ: tipe=setor-admin / akun "Tarik Tunai…" tetap
- *                      ikut dikurangi). Rumus akhirnya:
+ *                      `total` (hitung_saldo) SUDAH terkurangi pengeluaran yang dicatat
+ *                      lewat halaman UPJ (pencatat=upj) — padahal uangnya bukan keluar
+ *                      dari kas admin → nilainya DITAMBAHKAN LAGI, KECUALI tarik tunai
+ *                      (tipe=setor-admin / akun "Tarik Tunai…" tetap ikut dikurangi).
+ *                      Rumus akhirnya:
  *                      Saldo CASH = saldo awal kas tunai + Pemasukan Cas + Tarik Tunai Bank
  *                      − pengeluaran admin (kas khusus & kas pondok) − Tarik Tunai UPJ.
  *                      Saldo riil 3 akun kas khusus tetap dikirim terpisah `kas_khusus`;
- *                      `upj_keluar` = nilai yang dikeluarkan dari Saldo CASH (utk
- *                      Rekonsiliasi di halaman Saldo Akun Pemasukan).
+ *                      `upj_keluar` = pengeluaran dicatat UPJ yang DITAMBAHKAN kembali
+ *                      (dipakai Rekonsiliasi: baris 2 dikurangi sebesar itu).
  * Tarik tunai tidak ditransaksikan ke kas — hanya memindahkan bank → cash,
  * jadi total kas tidak berubah.
  */
@@ -1167,10 +1168,11 @@ function saldo_bank_cash(array $db): array {
        sebagai kas fisik (setoran menambah, pengeluaran mengurangi Saldo CASH) */
     $kkAwal = saldo_awal_kas_khusus_total($db);
     $kk     = saldo_kas_khusus_total($db);
-    /* pengeluaran yang DICATAT UPJ (halaman Jurnal Kas Keluar UPJ) TIDAK mengurangi
-       Saldo CASH — kecuali tarik tunai (tipe=setor-admin / akun "Tarik Tunai…") yang
-       tetap ikut dikurangi. Hanya baris yang punya padanan di `transaksi` yang dihitung
-       supaya tepat sebesar keluaran dari `hitung_saldo` (tanpa dobel / kurang). */
+    /* pengeluaran yang DICATAT UPJ (halaman Jurnal Kas Keluar UPJ) bukan keluar dari
+       kas admin, tetapi `total` sudah terkurangi olehnya → DITAMBAHKAN KEMBALI, kecuali
+       tarik tunai (tipe=setor-admin / akun "Tarik Tunai…") yang memang mengurangi kas.
+       Hanya baris yang punya padanan di `transaksi` yang dihitung supaya tepat
+       sebesar keluaran dari `hitung_saldo` (tanpa dobel / kurang). */
     $adaTransaksi = [];
     foreach (($db['transaksi'] ?? []) as $t) {
         if ((string)($t['ref_tipe'] ?? '') === 'jurnal' && (string)($t['ref'] ?? '') !== '') {
@@ -1191,8 +1193,8 @@ function saldo_bank_cash(array $db): array {
         'BRI'   => $kanal['BRI'],
         'BSI'   => $kanal['BSI'],
         'BPD'   => $kanal['BPD'],
-        'Cas'   => $total - $bank - $kkAwal - $upjKeluar,
-        'upj_keluar' => $upjKeluar,     // pengeluaran dicatat UPJ yang dikeluarkan dari Saldo CASH
+        'Cas'   => $total - $bank - $kkAwal + $upjKeluar,
+        'upj_keluar' => $upjKeluar,     // pengeluaran dicatat UPJ yang dikembalikan ke Saldo CASH
         'kas_khusus' => $kk,
         'kas_khusus_awal' => $kkAwal,
         'total' => $total,

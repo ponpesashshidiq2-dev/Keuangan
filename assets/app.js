@@ -2895,9 +2895,9 @@ async function pageSaldoAkun() {
   const rekAwKas    = Number(bk.saldo_awal_kas_tunai) || 0;
   const rekAwBank   = banks.reduce((a, b) => a + (Number(b.awal) || 0), 0);
   const rekBankCash = rekBankTot + rekCash;                       /* baris 1 */
-  /* baris 2 = selisih dasar hitung + pengeluaran dicatat UPJ yang dikeluarkan dari
-     Saldo CASH (cash turun X → penjelas selisih naik X, supaya baris 1 + 2 = baris 3) */
-  const rekJelas    = rekAwKk + rekAwAkun - rekAwKas - rekAwBank + upjKeluar; /* baris 2 */
+  /* baris 2 = selisih dasar hitung − pengeluaran dicatat UPJ yang DITAMBAHKAN kembali
+     ke Saldo CASH (cash naik X → penjelas selisih turun X, supaya baris 1 + 2 = baris 3) */
+  const rekJelas    = rekAwKk + rekAwAkun - rekAwKas - rekAwBank - upjKeluar; /* baris 2 */
   const rekSalAkhir = rekBankCash + rekJelas;                     /* baris 1 + 2 */
   const rekSelisih  = Math.round(rekSalAkhir - (Number(data.total_saldo_akhir) || 0));
   const rekOk = rekSelisih === 0;
@@ -2917,7 +2917,7 @@ async function pageSaldoAkun() {
     </tr></tfoot>
   </table></div>`;
 
-  const rekCatatan = `Kenapa baris 1 belum sama dengan baris 3: kartu <strong>Bank + CASH</strong> memuat <strong>saldo awal kas tunai</strong> & <strong>saldo awal bank</strong> beserta seluruh mutasi kas — termasuk setoran & pengeluaran <strong>kas khusus</strong> yang seluruhnya dicatat lewat <strong>Cas</strong>, sehingga ikut menambah/mengurangi Saldo CASH — tetapi <strong>tidak</strong> memuat <strong>saldo awal kas khusus</strong> (uang saku, tabungan & tagihan lain — angka pembuka di kolom Data Santri, bukan kas fisik) dan <strong>tidak</strong> memuat <strong>pengeluaran yang dicatat lewat halaman UPJ</strong> (kecuali Tarik Tunai UPJ — dikembalikan di baris 2). Kartu <strong>Saldo Akhir</strong> (Laporan Saldo Keuangan) justru memuat <strong>saldo awal akun pemasukan</strong> & <strong>saldo awal kas khusus</strong>. Baris 2 adalah selisih komponen itu: saldo awal kas khusus ${fmt(rekAwKk)} + saldo awal akun pemasukan ${fmt(rekAwAkun)} − saldo awal kas tunai ${fmt(rekAwKas)} − saldo awal bank ${fmt(rekAwBank)}${upjKeluar ? ` + pengeluaran dicatat UPJ ${fmt(upjKeluar)}` : ''} = <strong>${fmt(rekJelas)}</strong>. Baris 1 + 2 = baris 3, jadi <strong>selisihnya 0</strong> — kedua kartu sudah seimbang.`;
+  const rekCatatan = `Kenapa baris 1 belum sama dengan baris 3: kartu <strong>Bank + CASH</strong> memuat <strong>saldo awal kas tunai</strong> & <strong>saldo awal bank</strong> beserta seluruh mutasi kas — termasuk setoran & pengeluaran <strong>kas khusus</strong> yang seluruhnya dicatat lewat <strong>Cas</strong>, sehingga ikut menambah/mengurangi Saldo CASH — tetapi <strong>tidak</strong> memuat <strong>saldo awal kas khusus</strong> (uang saku, tabungan & tagihan lain — angka pembuka di kolom Data Santri, bukan kas fisik) dan <strong>tidak</strong> memuat <strong>pengeluaran yang dicatat lewat halaman UPJ</strong> (kecuali Tarik Tunai UPJ — nilainya dikembalikan ke Saldo CASH). Kartu <strong>Saldo Akhir</strong> (Laporan Saldo Keuangan) justru memuat <strong>saldo awal akun pemasukan</strong> & <strong>saldo awal kas khusus</strong>. Baris 2 adalah selisih komponen itu: saldo awal kas khusus ${fmt(rekAwKk)} + saldo awal akun pemasukan ${fmt(rekAwAkun)} − saldo awal kas tunai ${fmt(rekAwKas)} − saldo awal bank ${fmt(rekAwBank)}${upjKeluar ? ` − pengeluaran dicatat UPJ ${fmt(upjKeluar)}` : ''} = <strong>${fmt(rekJelas)}</strong>. Baris 1 + 2 = baris 3, jadi <strong>selisihnya 0</strong> — kedua kartu sudah seimbang.`;
 
   const kartuBank = [
     ...banks.map(b => `
@@ -3074,7 +3074,7 @@ async function pageSaldoAkun() {
       ['rincian baris 2: saldo awal akun pemasukan', rekAwAkun],
       ['rincian baris 2: - saldo awal kas tunai', -rekAwKas],
       ['rincian baris 2: - saldo awal bank', -rekAwBank],
-      ['rincian baris 2: + pengeluaran dicatat UPJ (tak mengurangi Saldo CASH)', upjKeluar],
+      ['rincian baris 2: - pengeluaran dicatat UPJ (dikembalikan ke Saldo CASH)', -upjKeluar],
       [],
       ['NO', 'Nama Akun', 'Saldo Awal', 'Masuk', 'Keluar', 'Saldo Akhir'],
       ...list.map((r, i) => [i + 1, r.nama, r.saldo_awal, r.masuk, r.keluar, r.saldo_akhir])
