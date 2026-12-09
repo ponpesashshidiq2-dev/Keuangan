@@ -746,7 +746,7 @@ function upj_otorisasi(string $p, string $method, array $body, ?string $id, arra
         return;
     }
     if ($p === 'kaskus-keluar') {
-        if (!in_array($method, ['GET', 'POST'], true)) { fail('Method tidak diizinkan', 405); }
+        if (!in_array($method, ['GET', 'POST', 'DELETE'], true)) { fail('Method tidak diizinkan', 405); }
         return;
     }
     /* daftar nama kreditur utk datalist mode kreditur (akun Biaya Angsuran Hutang) — baca saja */
@@ -2666,6 +2666,12 @@ if ($p === 'jurnal') {
         $jt     = isset($_GET['jenis_transaksi']) ? (string)$_GET['jenis_transaksi'] : '';
         $arah   = isset($_GET['arah']) ? (string)$_GET['arah'] : '';
         $list   = $db['jurnal'];
+        /* Tarik tunai kas admin (UPJ) BUKAN baris jurnal — hanya baris transaksi yang
+           mengurangi Saldo CASH (lihat p=kaskus-keluar act=tarik-admin). Baris lama ikut
+           disaring supaya tidak lagi tampil di daftar Jurnal Pemasukan/Pengeluaran. */
+        $list = array_values(array_filter($list, function ($x) {
+            return (string)($x['tipe'] ?? '') !== 'setor-admin';
+        }));
         if ($arah !== '' && $arah !== 'semua') {
             $list = array_values(array_filter($list, function ($x) use ($arah) {
                 return (($x['arah'] ?? 'masuk') === 'keluar' ? 'keluar' : 'masuk') === $arah;
@@ -5228,8 +5234,11 @@ if ($p === 'saldo-akun') {
  *        ditandai pencatat=upj — transaksi ikut tercatat di Jurnal Kas admin
  * POST p=kaskus-keluar&act=tarik-admin {tanggal, nominal, keterangan}
  *      → tarik tunai DARI Saldo Kas admin: kas admin turun (transaksi keluar) dan
- *        saldo pengeluaran UPJ NAIK (minus menyusut) — jurnal kas keluar ditandai
- *        tipe=setor-admin, sumber_dana kosong (tak masuk laporan per-akun kas khusus)
+ *        saldo pengeluaran UPJ NAIK (minus menyusut) — HANYA baris transaksi
+ *        (tipe=setor-admin), TIDAK jadi baris jurnal sehingga tidak tampil di
+ *        Jurnal Pengeluaran; nomor BKK tetap diterbitkan sbg rujukan riwayat
+ * DELETE p=kaskus-keluar&id=TRA-xxxxx
+ *      → hapus baris tarik tunai kas admin (memulihkan Saldo CASH)
  * ========================================================= */
 if ($p === 'kaskus-keluar') {
     /** saldo berjalan satu akun kas khusus: saldo awal kolom Data Santri + seluruh mutasi jurnal */
@@ -5241,6 +5250,23 @@ if ($p === 'kaskus-keluar') {
             elseif ($arahX === 'keluar' && (string)($x['sumber_dana'] ?? '') === $akunK) { $s -= (float)$x['nominal']; }
         }
         return $s;
+    };
+
+    /** saldo berjalan UPJ — kas keluar yang dicatat halaman ini (baris jurnal) ditambah
+        tarik tunai kas admin (kini baris transaksi, tanpa baris jurnal) */
+    $hitungSaldoUPJ = function (array $db): float {
+        $tot = 0.0;
+        foreach ($db['jurnal'] as $x) {
+            if (($x['arah'] ?? '') !== 'keluar') { continue; }
+            if ((string)($x['pencatat'] ?? '') !== 'upj') { continue; }
+            if ((string)($x['tipe'] ?? '') === 'setor-admin') { $tot -= (float)$x['nominal']; }
+            else { $tot += (float)$x['nominal']; }
+        }
+        foreach (($db['transaksi'] ?? []) as $t) {
+            if ((string)($t['tipe'] ?? '') !== 'setor-admin') { continue; }
+            $tot -= (float)($t['jumlah'] ?? 0);
+        }
+        return $tot;
     };
 
     if ($method === 'GET') {
@@ -5266,7 +5292,29 @@ if ($p === 'kaskus-keluar') {
         foreach ($db['jurnal'] as $ord => $x) {
             if (($x['arah'] ?? '') !== 'keluar') { continue; }
             if ((string)($x['pencatat'] ?? '') !== 'upj') { continue; }
-            $riw[] = ['ord' => $ord, 'j' => $x];
+            $riw[] = ['ord' => (int)$ord, 'j' => $x];
+        }
+        /* Tarik tunai kas admin TIDAK punya baris jurnal — hanya baris transaksi
+           (tipe=setor-admin). Disusun sbg baris jurnal semu supaya tabel riwayat,
+           saldo berjalan & pencarian tetap bekerja seperti biasa. */
+        foreach (($db['transaksi'] ?? []) as $ordT => $t) {
+            if ((string)($t['tipe'] ?? '') !== 'setor-admin') { continue; }
+            if ((string)($t['jenis'] ?? '') !== 'keluar') { continue; }
+            $riw[] = ['ord' => 1000000000 + (int)$ordT, 'j' => [
+                'id'              => (string)($t['id'] ?? ''),
+                'baris'           => 'transaksi',
+                'tanggal'         => (string)($t['tanggal'] ?? ''),
+                'no_bkk'          => (string)($t['no_bkk'] ?? ''),
+                'akun'            => (string)($t['akun'] ?? 'Tarik Tunai Kas Admin'),
+                'sumber_dana'     => '',
+                'keterangan'      => (string)($t['ket_upj'] ?? ''),
+                'nominal'         => (float)($t['jumlah'] ?? 0),
+                'jenis_transaksi' => 'Cas',
+                'tipe'            => 'setor-admin',
+                'pencatat'        => 'upj',
+                'dibayarkan'      => '',
+                'nama'            => '',
+            ]];
         }
         usort($riw, function ($a, $b) {
             $c = strcmp((string)$b['j']['tanggal'], (string)$a['j']['tanggal']);
@@ -5365,18 +5413,11 @@ if ($p === 'kaskus-keluar') {
         sinkron_tl_jurnal($db, $j);
         db_save($db);
 
-        /* saldo berjalan jurnal UPJ (mulai 0, bisa minus) — seluruh kas keluar yang dicatat lewat halaman ini;
-           baris setor-admin (tarik tunai dari kas admin) justru menaikkan saldo */
-        $totUPJ = 0.0;
-        foreach ($db['jurnal'] as $x) {
-            if (($x['arah'] ?? '') !== 'keluar') { continue; }
-            if ((string)($x['pencatat'] ?? '') !== 'upj') { continue; }
-            if ((string)($x['tipe'] ?? '') === 'setor-admin') { $totUPJ -= (float)$x['nominal']; }
-            else { $totUPJ += (float)$x['nominal']; }
-        }
+        /* saldo berjalan UPJ (mulai 0, bisa minus) — seluruh kas keluar yang dicatat
+           lewat halaman ini + tarik tunai kas admin (lihat $hitungSaldoUPJ) */
         $totBaru = 0.0;
         foreach (kas_khusus_akun_list() as $akunK) { $totBaru += $kaskus_saldo($db, $akunK); }
-        $j['saldo_pengeluaran'] = -$totUPJ;
+        $j['saldo_pengeluaran'] = -$hitungSaldoUPJ($db);
         $j['saldo_kas_khusus']  = $totBaru;
         out($j, 201);
     }
@@ -5402,29 +5443,11 @@ if ($p === 'kaskus-keluar') {
         if ($akunKeluar === '') { fail('Belum ada akun pengeluaran'); }
 
         $noBkk = bkk_nomor($db, true, '');
-        $j = [
-            'id'              => uid($db, 'jurnal'),
-            'tanggal'         => $tanggal,
-            'no_bkk'          => $noBkk,
-            'arah'            => 'keluar',
-            'santri_id'       => '',
-            'nama'            => '',
-            'kelas'           => '-',
-            'jenis_transaksi' => 'Cas',        // kas/cash admin — bukan bank
-            'tagihan_jenis'   => '',
-            'akun'            => $akunKeluar,
-            'sumber_dana'     => '',           // kosong → baris tidak masuk laporan per-akun kas khusus
-            'tipe'            => 'setor-admin',// penanda: menaikkan saldo pengeluaran UPJ
-            'nominal'         => $nominal,
-            'keterangan'      => $ket !== '' ? $ket : 'Tarik tunai kas admin',
-            'dibayarkan'      => '',
-            'dibuat'          => date('c'),
-            'pencatat'        => 'upj',        // selalu tercatat di halaman UPJ (penyesuaian saldo UPJ)
-        ];
-        $db['jurnal'][] = $j;
-
+        /* Tarik tunai kas admin BUKAN baris jurnal — hanya baris transaksi yang mengurangi
+           Saldo CASH. Tidak masuk daftar Jurnal Pengeluaran & tidak masuk laporan per-akun.
+           Nomor BKK tetap diterbitkan sebagai rujukan pada tabel Riwayat Tarik Tunai. */
         $kat = kategori_jurnal_keluar($db);
-        $db['transaksi'][] = [
+        $trx = [
             'id'          => uid($db, 'transaksi'),
             'tanggal'     => $tanggal,
             'jenis'       => 'keluar',
@@ -5432,25 +5455,34 @@ if ($p === 'kaskus-keluar') {
             'jumlah'      => $nominal,
             'keterangan'  => $noBkk . ' • ' . $akunKeluar . ' • Tarik tunai kas admin'
                           . ($ket !== '' ? ' • ' . $ket : ''),
-            'ref'         => $j['id'],
-            'ref_tipe'    => 'jurnal',
+            'tipe'        => 'setor-admin',   // penanda: tarik tunai kas admin (bukan jurnal)
+            'pencatat'    => 'upj',
+            'no_bkk'      => $noBkk,
+            'akun'        => $akunKeluar,
+            'ket_upj'     => $ket,
             'dibuat'      => date('c'),
         ];
+        $db['transaksi'][] = $trx;
         db_save($db);
 
-        /* saldo berjalan jurnal UPJ — setor-admin menaikkan (lihat GET & tarik-tunai di atas) */
-        $totUPJ = 0.0;
-        foreach ($db['jurnal'] as $x) {
-            if (($x['arah'] ?? '') !== 'keluar') { continue; }
-            if ((string)($x['pencatat'] ?? '') !== 'upj') { continue; }
-            if ((string)($x['tipe'] ?? '') === 'setor-admin') { $totUPJ -= (float)$x['nominal']; }
-            else { $totUPJ += (float)$x['nominal']; }
-        }
+        /* saldo berjalan UPJ — tarik tunai menaikkan (minus menyusut), persis aturan baris jurnal lama */
         $totBaru = 0.0;
         foreach (kas_khusus_akun_list() as $akunK) { $totBaru += $kaskus_saldo($db, $akunK); }
-        $j['saldo_pengeluaran'] = -$totUPJ;
-        $j['saldo_kas_khusus']  = $totBaru;
-        out($j, 201);
+        $trx['saldo_pengeluaran'] = -$hitungSaldoUPJ($db);
+        $trx['saldo_kas_khusus']  = $totBaru;
+        out($trx, 201);
+    }
+
+    /* Hapus baris tarik tunai kas admin — hanya baris transaksi (memulihkan Saldo CASH) */
+    if ($method === 'DELETE' && $id) {
+        $idx = null;
+        foreach ($db['transaksi'] as $i => $t) {
+            if ((string)($t['id'] ?? '') === $id && (string)($t['tipe'] ?? '') === 'setor-admin') { $idx = $i; break; }
+        }
+        if ($idx === null) { fail('Baris tarik tunai kas admin tidak ditemukan', 404); }
+        array_splice($db['transaksi'], $idx, 1);
+        db_save($db);
+        out(['ok' => true]);
     }
     fail('Method tidak diizinkan', 405);
 }
@@ -5688,6 +5720,18 @@ if ($p === 'saldo-bank') {
                 'akun'       => (string)($x['akun'] ?? ''),
                 'keterangan' => (string)($x['keterangan'] ?? ''),
                 'nominal'    => (float)($x['nominal'] ?? 0),
+            ];
+        }
+        /* tarik tunai kas admin (baru) hanya baris transaksi — tanpa baris jurnal */
+        foreach (($db['transaksi'] ?? []) as $t) {
+            if ((string)($t['tipe'] ?? '') !== 'setor-admin') { continue; }
+            $ketT = trim((string)($t['ket_upj'] ?? ''));
+            $riwayatUpj[] = [
+                'tanggal'    => (string)($t['tanggal'] ?? ''),
+                'no_bkk'     => (string)($t['no_bkk'] ?? ''),
+                'akun'       => (string)($t['akun'] ?? 'Tarik Tunai Kas Admin'),
+                'keterangan' => $ketT !== '' ? $ketT : 'Tarik tunai kas admin',
+                'nominal'    => (float)($t['jumlah'] ?? 0),
             ];
         }
         usort($riwayatUpj, function ($a, $b) {

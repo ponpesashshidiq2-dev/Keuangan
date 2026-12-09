@@ -3382,7 +3382,7 @@ async function pageKaskusKeluar() {
         <td>${ket || '<span class="muted">—</span>'}</td>
         <td><span class="badge ${j.jenis_transaksi === 'Cas' ? 'cash' : 'bank'}${['BRI', 'BSI', 'BPD'].includes(j.jenis_transaksi) ? ' bank-' + String(j.jenis_transaksi).toLowerCase() : ''}">${esc(j.jenis_transaksi || '')}</span></td>
         <td class="num neg">${fmt(j.nominal)}</td>
-        <td class="actions"><button class="btn btn-sm btn-danger" data-kkdel="${esc(j.id)}" data-kktipe="${esc(j.tipe || '')}">Hapus</button></td>
+        <td class="actions"><button class="btn btn-sm btn-danger" data-kkdel="${esc(j.id)}" data-kktipe="${esc(j.tipe || '')}" data-kkbaris="${esc(j.baris || 'jurnal')}">Hapus</button></td>
       </tr>`;
   };
 
@@ -3625,11 +3625,14 @@ async function pageKaskusKeluar() {
   /* --- hapus transaksi --- */
   $$('[data-kkdel]').forEach(b => b.onclick = async () => {
     const isSetor = b.dataset.kktipe === 'setor-admin';
+    const isBarisTrans = b.dataset.kkbaris === 'transaksi';
     const msg = isSetor
-      ? 'Hapus transaksi ini? Saldo pengeluaran akan kembali berkurang (kas admin ikut pulih).'
+      ? 'Hapus tarik tunai ini? Saldo pengeluaran akan kembali berkurang (kas admin ikut pulih).'
       : 'Hapus transaksi kas keluar ini? Saldo pengeluaran akan bertambah kembali.';
     if (!confirm(msg)) return;
-    try { await API.del('/api/jurnal/' + b.dataset.kkdel); toast('Transaksi dihapus'); pageKaskusKeluar(); }
+    /* baris tarik tunai kas admin = baris transaksi (bukan jurnal) → hapus lewat halaman UPJ */
+    const url = isBarisTrans ? '/api/kaskus-keluar/' + b.dataset.kkdel : '/api/jurnal/' + b.dataset.kkdel;
+    try { await API.del(url); toast('Transaksi dihapus'); pageKaskusKeluar(); }
     catch (e) { toast(e.message, 'error'); }
   });
 }
@@ -3799,7 +3802,7 @@ function modalTarikTunaiAdmin(saldo) {
     <div class="field"><label>Nominal (Rp)</label>
       <input type="number" id="uta-nom" min="1" step="1000" value="${def}" placeholder="0"></div>
     <div class="field"><label>Keterangan</label><input id="uta-ket" placeholder="mis. tutup saldo UPJ dari kas admin"></div>
-    <p class="hint muted">Mengambil dari <strong>Saldo Kas admin</strong> — saldo kas admin berkurang dan <strong>Saldo Pengeluaran UPJ naik</strong>, sehingga minus menyusut (default = seluruh saldo minus). Dicatat sebagai <strong>jurnal kas keluar</strong> akun <strong>Tarik Tunai Kas Admin</strong> &amp; jenis <strong>Cas</strong> (bukan bank).</p>
+    <p class="hint muted">Mengambil dari <strong>Saldo Kas admin</strong> — saldo kas admin berkurang dan <strong>Saldo Pengeluaran UPJ naik</strong>, sehingga minus menyusut (default = seluruh saldo minus). <strong>Tidak dicatat sebagai baris jurnal</strong> — hanya mengurangi Saldo CASH; riwayatnya tampil pada tabel <strong>Riwayat Tarik Tunai</strong>.</p>
   `, `<button class="btn" onclick="closeModal()">Batal</button><button class="btn btn-primary" id="uta-simpan">✔ Simpan Tarik Tunai</button>`);
 
   $('#uta-simpan').onclick = async () => {

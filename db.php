@@ -1207,6 +1207,8 @@ function saldo_bank_cash(array $db): array {
         if ($jt !== '' && isset($kanal[$jt])) { continue; }   // kanal bank → kartu bank
         if (($t['jenis'] ?? '') === 'masuk') { $masukCas += $n; continue; }
         $keluarCas += $n;
+        /* tarik tunai kas admin — baris transaksi saja, tanpa baris jurnal */
+        if ((string)($t['tipe'] ?? '') === 'setor-admin') { $tarikUpj += $n; continue; }
         if (!is_array($j) || (string)($j['pencatat'] ?? '') !== 'upj') { continue; }
         if ((string)($j['tipe'] ?? '') === 'setor-admin'
             || stripos((string)($j['akun'] ?? ''), 'Tarik Tunai') === 0) {
