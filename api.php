@@ -5701,6 +5701,8 @@ if ($p === 'saldo-bank') {
             /* pengeluaran dicatat UPJ yang TIDAK mengurangi Saldo CASH — komponen
                Rekonsiliasi (baris "Penjelas selisih") di halaman Saldo Akun Pemasukan */
             'upj_keluar' => $s['upj_keluar'],
+            /* rincian 5 baris kartu Saldo CASH (awal + masuk + tarik bank − admin − tarik UPJ = cash) */
+            'rincian_cash' => $s['rincian_cash'],
             /* saldo riil 3 akun kas khusus — hanya tampilan (uang santri); mutasinya
                sudah ikut Saldo CASH (lewat Cas) atau saldo bank */
             'kas_khusus' => $s['kas_khusus'],

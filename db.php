@@ -1189,15 +1189,51 @@ function saldo_bank_cash(array $db): array {
         if (!isset($adaTransaksi[(string)($x['id'] ?? '')])) { continue; }
         $upjKeluar += (float)($x['nominal'] ?? 0);
     }
+    /* RINCIAN Saldo CASH — 5 komponen yang dijumlahkan persis menjadi `Cas` di bawah.
+       Dihitung dari baris `transaksi` (basis yang sama dengan hitung_saldo) supaya
+       tabel di halaman Saldo Akun Pemasukan selalu pas, bukan menebak. */
+    $tarikBank = 0.0;
+    foreach (($db['tarik_tunai'] ?? []) as $t) { $tarikBank += (float)($t['nominal'] ?? 0); }
+    $jurnalById = [];
+    foreach ($db['jurnal'] as $x) { $jurnalById[(string)($x['id'] ?? '')] = $x; }
+    $masukCas = 0.0; $keluarCas = 0.0; $tarikUpj = 0.0;
+    foreach (($db['transaksi'] ?? []) as $t) {
+        $n = (float)($t['jumlah'] ?? 0);
+        /* kanal baris transaksi ditentukan oleh jenis_transaksi jurnal yang
+           menyingkronkannya (transaksi.jenis hanya 'masuk'/'keluar');
+           baris buku kas tanpa jurnal dianggap kas (Cas) */
+        $j    = $jurnalById[(string)($t['ref'] ?? '')] ?? null;
+        $jt   = is_array($j) ? (string)($j['jenis_transaksi'] ?? '') : 'Cas';
+        if ($jt !== '' && isset($kanal[$jt])) { continue; }   // kanal bank → kartu bank
+        if (($t['jenis'] ?? '') === 'masuk') { $masukCas += $n; continue; }
+        $keluarCas += $n;
+        if (!is_array($j) || (string)($j['pencatat'] ?? '') !== 'upj') { continue; }
+        if ((string)($j['tipe'] ?? '') === 'setor-admin'
+            || stripos((string)($j['akun'] ?? ''), 'Tarik Tunai') === 0) {
+            $tarikUpj += $n;                                            // tarik tunai UPJ → tetap mengurangi
+        }
+    }
+    $cas        = $total - $bank - $kkAwal + $upjKeluar;
+    $adminKeluar = $keluarCas - $tarikUpj - $upjKeluar;                 // sisa keluar Cas = pengeluaran admin
+    $awalCash    = $cas - $masukCas - $tarikBank + $adminKeluar + $tarikUpj;  // saldo awal (residual → selalu pas)
+
     return [
         'BRI'   => $kanal['BRI'],
         'BSI'   => $kanal['BSI'],
         'BPD'   => $kanal['BPD'],
-        'Cas'   => $total - $bank - $kkAwal + $upjKeluar,
+        'Cas'   => $cas,
         'upj_keluar' => $upjKeluar,     // pengeluaran dicatat UPJ yang dikembalikan ke Saldo CASH
         'kas_khusus' => $kk,
         'kas_khusus_awal' => $kkAwal,
         'total' => $total,
+        /* rincian 5 baris kartu Saldo CASH: awal + masuk + tarik bank − admin − tarik UPJ = Cas */
+        'rincian_cash' => [
+            'awal'       => $awalCash,
+            'masuk'      => $masukCas,
+            'tarik_bank' => $tarikBank,
+            'admin'      => $adminKeluar,
+            'tarik_upj'  => $tarikUpj,
+        ],
     ];
 }
 

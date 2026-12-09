@@ -2876,6 +2876,8 @@ async function pageSaldoAkun() {
   /* pengeluaran dicatat UPJ yang tidak mengurangi Saldo CASH + riwayat tarik tunai UPJ */
   const upjKeluar = Number(bk.upj_keluar) || 0;
   const riwayatUpj = Array.isArray(bk.riwayat_upj) ? bk.riwayat_upj : [];
+  /* rincian 5 baris Saldo CASH (awal + masuk + tarik bank − admin − tarik UPJ = cash) */
+  const rc = bk.rincian_cash || {};
   const periodeTxt = (f.dari || f.sampai)
     ? `${f.dari ? tglLabel(f.dari) : 'Awal'} s/d ${f.sampai ? tglLabel(f.sampai) : 'Sekarang'}`
     : 'Seluruh periode';
@@ -2917,6 +2919,29 @@ async function pageSaldoAkun() {
     </tr></tfoot>
   </table></div>`;
 
+  /* ---------- Rincian Saldo CASH: 5 komponen yang dijumlahkan = kartu Saldo CASH ---------- */
+  const rcBaris = [
+    ['Saldo awal' + (Number(bk.carry) ? ' (carry-over tahun sebelumnya)' : ' kas tunai'), Number(rc.awal) || 0],
+    ['+ Pemasukan Cas — seluruh pemasukan bukan bank', Number(rc.masuk) || 0],
+    ['+ Tarik Tunai Bank → cash', Number(rc.tarik_bank) || 0],
+    ['− Pengeluaran admin (kas khusus & pondok)', -(Number(rc.admin) || 0)],
+    ['− Tarik Tunai UPJ', -(Number(rc.tarik_upj) || 0)],
+  ];
+  const rincianCashTabel = `<div class="table-wrap"><table>
+    <thead><tr><th class="num" style="width:40px">NO</th><th>Komponen</th><th class="num" style="width:180px">Nilai</th></tr></thead>
+    <tbody>${rcBaris.map((r, i) => `
+      <tr>
+        <td class="num muted">${i + 1}</td>
+        <td>${r[0]}</td>
+        <td class="num ${r[1] < 0 ? 'neg' : ''}">${fmt(r[1])}</td>
+      </tr>`).join('')}</tbody>
+    <tfoot><tr style="background:var(--surface-2)">
+      <td colspan="2"><strong>= Saldo CASH</strong></td>
+      <td class="num ${bk.cash < 0 ? 'neg' : ''}"><strong>${fmt(bk.cash)}</strong></td>
+    </tr></tfoot>
+  </table></div>
+  ${upjKeluar ? `<p class="hint muted">Pengeluaran yang dicatat UPJ ${fmt(upjKeluar)} sengaja tidak masuk daftar ini — tidak mengurangi Saldo CASH (lihat kartu Saldo CASH & tabel Rekonsiliasi).</p>` : ''}`;
+
   const rekCatatan = `Kenapa baris 1 belum sama dengan baris 3: kartu <strong>Bank + CASH</strong> memuat <strong>saldo awal kas tunai</strong> & <strong>saldo awal bank</strong> beserta seluruh mutasi kas — termasuk setoran & pengeluaran <strong>kas khusus</strong> yang seluruhnya dicatat lewat <strong>Cas</strong>, sehingga ikut menambah/mengurangi Saldo CASH — tetapi <strong>tidak</strong> memuat <strong>saldo awal kas khusus</strong> (uang saku, tabungan & tagihan lain — angka pembuka di kolom Data Santri, bukan kas fisik) dan <strong>tidak</strong> memuat <strong>pengeluaran yang dicatat lewat halaman UPJ</strong> (kecuali Tarik Tunai UPJ — nilainya dikembalikan ke Saldo CASH). Kartu <strong>Saldo Akhir</strong> (Laporan Saldo Keuangan) justru memuat <strong>saldo awal akun pemasukan</strong> & <strong>saldo awal kas khusus</strong>. Baris 2 adalah selisih komponen itu: saldo awal kas khusus ${fmt(rekAwKk)} + saldo awal akun pemasukan ${fmt(rekAwAkun)} − saldo awal kas tunai ${fmt(rekAwKas)} − saldo awal bank ${fmt(rekAwBank)}${upjKeluar ? ` − pengeluaran dicatat UPJ ${fmt(upjKeluar)}` : ''} = <strong>${fmt(rekJelas)}</strong>. Baris 1 + 2 = baris 3, jadi <strong>selisihnya 0</strong> — kedua kartu sudah seimbang.`;
 
   const kartuBank = [
@@ -2953,6 +2978,8 @@ async function pageSaldoAkun() {
       <div class="card-pad">
         <div class="grid grid-4">${kartuBank}</div>
       </div>
+      <div class="card-head" style="border-top:1px solid var(--border)"><h3>Rincian Saldo CASH</h3><span class="muted">saldo awal kas tunai + Pemasukan Cas + Tarik Tunai Bank − pengeluaran admin − Tarik Tunai UPJ</span></div>
+      <div class="card-pad">${rincianCashTabel}</div>
       <div class="card-head" style="border-top:1px solid var(--border)"><h3>Rekonsiliasi — Bank + Cash vs Saldo Akhir</h3><span class="muted">selisih harus 0</span></div>
       <div class="card-pad">
         ${rekTabel}
