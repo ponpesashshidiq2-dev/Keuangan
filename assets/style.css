@@ -1488,6 +1488,13 @@ tbody tr:hover td.rc-belum { background: #fee2e2; }
     display: block; width: 100%; height: auto;
     max-width: 100%; margin: 0 auto;
   }
+  /* Slip Gaji dicetak F4 potrait (210×330 mm, margin 0,5 cm): gambar dibatasi 200×320 mm
+     sehingga RASIO berapa pun pun slip selalu MUAT TEPAT 1 HALAMAN — bukan 100% lebar
+     halaman yang tingginya ikut rasio gambar dan bisa tumpah ke halaman ke-2. */
+  body.print-kwitansi-img.kw-f4 #kw-print-img img {
+    width: auto; height: auto;
+    max-width: 200mm; max-height: 320mm;
+  }
 }
 #kw-print-img { display: none; }
 #kw-print-img img { display: block; width: 100%; height: auto; max-width: 100%; }
@@ -1677,6 +1684,11 @@ tbody tr:hover td.rc-belum { background: #fee2e2; }
 .bk-ttd .bk-dua { gap: 16px; }
 .bk-ttd .bk-ttd-kanan { min-width: 150px; }
 .bk-ttd .st-ttd-ruang img { max-width: 100%; }
+/* Nama Mudir / Bendahara / Penerima TETAP 1 baris — tak boleh pindah baris;
+   kalau kepanjangan dipotong elipsis, bukan meluber keluar blok. */
+.bk-ttd .st-nama { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.bk-ttd .bk-satu, .bk-ttd .bk-ttd-kanan { overflow: hidden; }
+.bk-ttd .bk-dua { max-width: 100%; }
 /* Stempel pesantren MENIMPA tanda tangan Mudir (di tengah ruang tanda tangan) */
 .bk-ttd .st-ttd-ruang { position: relative; }
 .bk-ttd .st-ttd-ruang .bk-cap {
