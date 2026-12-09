@@ -159,6 +159,8 @@ function normWa(hp) {
 }
 
 let STATE = { page: 'dashboard', laporan: {}, iuran: {}, santri: { grup: 'umum' }, jurnal: {}, rekap: {}, mutasi: {}, kwitansi: {}, saldoAkun: {}, suratTagihan: {}, kreditur: {}, kaskusKeluar: {}, rekapSaldo: {}, kepulangan: {} };
+/* status tombol Sembunyikan/Tampilkan per bagian — bertahan walau halaman dirender ulang */
+const SEC_SALDO_AKUN = { rincian: false, rekonsiliasi: false };
 
 /* ---------------- Toast & Modal ---------------- */
 function toast(msg, type) {
@@ -2978,10 +2980,10 @@ async function pageSaldoAkun() {
       <div class="card-pad">
         <div class="grid grid-4">${kartuBank}</div>
       </div>
-      <div class="card-head" style="border-top:1px solid var(--border)"><h3>Rincian Saldo CASH</h3><span class="muted">saldo awal kas tunai + Pemasukan Cas + Tarik Tunai Bank − pengeluaran admin − Tarik Tunai UPJ</span></div>
-      <div class="card-pad">${rincianCashTabel}</div>
-      <div class="card-head" style="border-top:1px solid var(--border)"><h3>Rekonsiliasi — Bank + Cash vs Saldo Akhir</h3><span class="muted">selisih harus 0</span></div>
-      <div class="card-pad">
+      <div class="card-head" style="border-top:1px solid var(--border)"><div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap"><h3>Rincian Saldo CASH</h3><button type="button" class="btn btn-sm no-print" data-sec="rincian"></button></div><span class="muted">saldo awal kas tunai + Pemasukan Cas + Tarik Tunai Bank − pengeluaran admin − Tarik Tunai UPJ</span></div>
+      <div class="card-pad" id="sec-rincian">${rincianCashTabel}</div>
+      <div class="card-head" style="border-top:1px solid var(--border)"><div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap"><h3>Rekonsiliasi — Bank + Cash vs Saldo Akhir</h3><button type="button" class="btn btn-sm no-print" data-sec="rekonsiliasi"></button></div><span class="muted">selisih harus 0</span></div>
+      <div class="card-pad" id="sec-rekonsiliasi">
         ${rekTabel}
         <p class="hint muted">${rekCatatan}</p>
       </div>
@@ -3080,6 +3082,20 @@ async function pageSaldoAkun() {
     catch (e) { toast(e.message, 'error'); }
   });
   $('#bk-awal').onclick = () => modalSaldoAwalBank(bk);
+  /* tombol Sembunyikan / Tampilkan pada bagian Rincian Saldo CASH & Rekonsiliasi */
+  const syncSeksi = () => $$('[data-sec]').forEach(b => {
+    const k        = b.dataset.sec;
+    const sembunyi = !!SEC_SALDO_AKUN[k];
+    const box      = $('#sec-' + k);
+    if (box) { box.hidden = sembunyi; }
+    b.textContent = sembunyi ? 'Tampilkan' : 'Sembunyikan';
+    b.title      = sembunyi ? 'Tampilkan tabel ini' : 'Sembunyikan tabel ini';
+  });
+  syncSeksi();
+  $$('[data-sec]').forEach(b => b.onclick = () => {
+    SEC_SALDO_AKUN[b.dataset.sec] = !SEC_SALDO_AKUN[b.dataset.sec];
+    syncSeksi();
+  });
   $('#sa-csv').onclick = () => {
     const awalBank = banks.reduce((a, b) => a + (Number(b.awal) || 0), 0);
     downloadCsv(`saldo-akun-pemasukan-${today()}.csv`, [
