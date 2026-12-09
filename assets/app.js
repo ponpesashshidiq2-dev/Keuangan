@@ -2873,6 +2873,9 @@ async function pageSaldoAkun() {
   const list = Array.isArray(data.list) ? data.list : [];
   const banks = Array.isArray(bk.banks) ? bk.banks : [];
   const riwayat = Array.isArray(bk.riwayat) ? bk.riwayat : [];
+  /* pengeluaran dicatat UPJ yang tidak mengurangi Saldo CASH + riwayat tarik tunai UPJ */
+  const upjKeluar = Number(bk.upj_keluar) || 0;
+  const riwayatUpj = Array.isArray(bk.riwayat_upj) ? bk.riwayat_upj : [];
   const periodeTxt = (f.dari || f.sampai)
     ? `${f.dari ? tglLabel(f.dari) : 'Awal'} s/d ${f.sampai ? tglLabel(f.sampai) : 'Sekarang'}`
     : 'Seluruh periode';
@@ -2892,7 +2895,9 @@ async function pageSaldoAkun() {
   const rekAwKas    = Number(bk.saldo_awal_kas_tunai) || 0;
   const rekAwBank   = banks.reduce((a, b) => a + (Number(b.awal) || 0), 0);
   const rekBankCash = rekBankTot + rekCash;                       /* baris 1 */
-  const rekJelas    = rekAwKk + rekAwAkun - rekAwKas - rekAwBank; /* baris 2 */
+  /* baris 2 = selisih dasar hitung + pengeluaran dicatat UPJ yang dikeluarkan dari
+     Saldo CASH (cash turun X → penjelas selisih naik X, supaya baris 1 + 2 = baris 3) */
+  const rekJelas    = rekAwKk + rekAwAkun - rekAwKas - rekAwBank + upjKeluar; /* baris 2 */
   const rekSalAkhir = rekBankCash + rekJelas;                     /* baris 1 + 2 */
   const rekSelisih  = Math.round(rekSalAkhir - (Number(data.total_saldo_akhir) || 0));
   const rekOk = rekSelisih === 0;
@@ -2912,7 +2917,7 @@ async function pageSaldoAkun() {
     </tr></tfoot>
   </table></div>`;
 
-  const rekCatatan = `Kenapa baris 1 belum sama dengan baris 3: kartu <strong>Bank + CASH</strong> memuat <strong>saldo awal kas tunai</strong> & <strong>saldo awal bank</strong> beserta seluruh mutasi kas — termasuk setoran & pengeluaran <strong>kas khusus</strong> yang seluruhnya dicatat lewat <strong>Cas</strong>, sehingga ikut menambah/mengurangi Saldo CASH — tetapi <strong>tidak</strong> memuat <strong>saldo awal kas khusus</strong> (uang saku, tabungan & tagihan lain — angka pembuka di kolom Data Santri, bukan kas fisik). Kartu <strong>Saldo Akhir</strong> (Laporan Saldo Keuangan) justru memuat <strong>saldo awal akun pemasukan</strong> & <strong>saldo awal kas khusus</strong>. Baris 2 adalah selisih keempat komponen itu: saldo awal kas khusus ${fmt(rekAwKk)} + saldo awal akun pemasukan ${fmt(rekAwAkun)} − saldo awal kas tunai ${fmt(rekAwKas)} − saldo awal bank ${fmt(rekAwBank)} = <strong>${fmt(rekJelas)}</strong>. Baris 1 + 2 = baris 3, jadi <strong>selisihnya 0</strong> — kedua kartu sudah seimbang.`;
+  const rekCatatan = `Kenapa baris 1 belum sama dengan baris 3: kartu <strong>Bank + CASH</strong> memuat <strong>saldo awal kas tunai</strong> & <strong>saldo awal bank</strong> beserta seluruh mutasi kas — termasuk setoran & pengeluaran <strong>kas khusus</strong> yang seluruhnya dicatat lewat <strong>Cas</strong>, sehingga ikut menambah/mengurangi Saldo CASH — tetapi <strong>tidak</strong> memuat <strong>saldo awal kas khusus</strong> (uang saku, tabungan & tagihan lain — angka pembuka di kolom Data Santri, bukan kas fisik) dan <strong>tidak</strong> memuat <strong>pengeluaran yang dicatat lewat halaman UPJ</strong> (kecuali Tarik Tunai UPJ — dikembalikan di baris 2). Kartu <strong>Saldo Akhir</strong> (Laporan Saldo Keuangan) justru memuat <strong>saldo awal akun pemasukan</strong> & <strong>saldo awal kas khusus</strong>. Baris 2 adalah selisih komponen itu: saldo awal kas khusus ${fmt(rekAwKk)} + saldo awal akun pemasukan ${fmt(rekAwAkun)} − saldo awal kas tunai ${fmt(rekAwKas)} − saldo awal bank ${fmt(rekAwBank)}${upjKeluar ? ` + pengeluaran dicatat UPJ ${fmt(upjKeluar)}` : ''} = <strong>${fmt(rekJelas)}</strong>. Baris 1 + 2 = baris 3, jadi <strong>selisihnya 0</strong> — kedua kartu sudah seimbang.`;
 
   const kartuBank = [
     ...banks.map(b => `
@@ -2929,7 +2934,8 @@ async function pageSaldoAkun() {
         <div class="stat-label">Saldo CASH</div>
         <div class="stat-value ${bk.cash < 0 ? 'neg' : ''}" style="font-size:19px">${fmt(bk.cash)}</div>
         <div class="stat-sub">Saldo awal${Number(bk.carry) ? '' : ' kas tunai'} ${fmt(awalCash)}</div>
-        <div class="stat-sub">saldo awal kas tunai + mutasi kas — semua kas khusus lewat Cas</div>
+        <div class="stat-sub">saldo awal kas tunai + Pemasukan Cas + Tarik Tunai Bank − pengeluaran admin (kas khusus &amp; pondok) − Tarik Tunai UPJ</div>
+        ${upjKeluar ? `<div class="stat-sub">Pengeluaran dicatat UPJ ${fmt(upjKeluar)} tidak mengurangi Saldo CASH</div>` : ''}
         ${Number(bk.kas_khusus) ? `<div class="stat-sub">Kas khusus santri ${fmt(bk.kas_khusus)} (uang santri)</div>` : ''}
       </div>`
   ].join('');
@@ -2968,6 +2974,24 @@ async function pageSaldoAkun() {
         <tfoot><tr style="background:var(--surface-2)">
           <td colspan="4"><strong>Total ${riwayat.length} tarik tunai</strong></td>
           <td class="num neg"><strong>${fmt(riwayat.reduce((a, r) => a + (Number(r.nominal) || 0), 0))}</strong></td><td></td>
+        </tr></tfoot>
+      </table></div>` : ''}
+      ${riwayatUpj.length ? `
+      <div class="card-head" style="border-top:1px solid var(--border)"><h3>Riwayat Tarik Tunai UPJ (${riwayatUpj.length})</h3><span class="muted">tarik tunai yang dilakukan pengguna UPJ — tetap mengurangi Saldo CASH; pengeluaran UPJ lain tidak (lihat kartu Saldo CASH)</span></div>
+      <div class="table-wrap"><table>
+        <thead><tr><th class="num">NO</th><th>Tanggal</th><th>No BKK</th><th>Keterangan</th><th class="num">Nominal</th></tr></thead>
+        <tbody>${riwayatUpj.map((r, i) => `
+          <tr>
+            <td class="num muted">${i + 1}</td>
+            <td class="nowrap">${tglLabel(r.tanggal)}</td>
+            <td class="nowrap"><strong>${esc(r.no_bkk || '')}</strong></td>
+            <td>${esc(r.keterangan || r.akun || '-')}</td>
+            <td class="num neg">${fmt(r.nominal)}</td>
+          </tr>`).join('')}</tbody>
+        <tfoot><tr style="background:var(--surface-2)">
+          <td colspan="3"><strong>Total ${riwayatUpj.length} tarik tunai UPJ</strong></td>
+          <td></td>
+          <td class="num neg"><strong>${fmt(riwayatUpj.reduce((a, r) => a + (Number(r.nominal) || 0), 0))}</strong></td>
         </tr></tfoot>
       </table></div>` : ''}
     </div>
@@ -3050,6 +3074,7 @@ async function pageSaldoAkun() {
       ['rincian baris 2: saldo awal akun pemasukan', rekAwAkun],
       ['rincian baris 2: - saldo awal kas tunai', -rekAwKas],
       ['rincian baris 2: - saldo awal bank', -rekAwBank],
+      ['rincian baris 2: + pengeluaran dicatat UPJ (tak mengurangi Saldo CASH)', upjKeluar],
       [],
       ['NO', 'Nama Akun', 'Saldo Awal', 'Masuk', 'Keluar', 'Saldo Akhir'],
       ...list.map((r, i) => [i + 1, r.nama, r.saldo_awal, r.masuk, r.keluar, r.saldo_akhir])
@@ -3159,6 +3184,10 @@ async function pageUpjDashboard() {
   const jmlJk     = riwayatJk.length;
   const totJk     = riwayatJk.reduce((a, x) => a + (Number(x.nominal) || 0), 0);
   const riil      = Number(d.saldo_kas_khusus) || 0;
+  /* tarik tunai yang DITARIK PENGGUNA UPJ: baris tipe=setor-admin & akun "Tarik Tunai…" */
+  const riwTarik  = (Array.isArray(d.riwayat) ? d.riwayat : [])
+    .filter(x => x.tipe === 'setor-admin' || String(x.akun || '').toLowerCase().indexOf('tarik tunai') === 0);
+  const totTarik  = riwTarik.reduce((a, x) => a + (Number(x.nominal) || 0), 0);
   $('#sidebarSaldo').textContent = fmt(saldo);
 
   const potKartu = pot.map(p => `
@@ -3197,6 +3226,28 @@ async function pageUpjDashboard() {
         <div class="grid grid-3 mt">${potKartu || '<p class="muted">Belum ada akun kas khusus.</p>'}</div>
       </div>
     </div>
+
+    ${riwTarik.length ? `
+    <div class="card mt">
+      <div class="card-head"><h3>🗓️ Riwayat Tarik Tunai (${riwTarik.length})</h3>
+        <span class="muted">tarik tunai dari Saldo Kas admin yang dilakukan pengguna UPJ — tetap mengurangi Saldo CASH admin; ubah / hapus lewat menu <strong>Jurnal Kas Keluar</strong></span></div>
+      <div class="table-wrap"><table>
+        <thead><tr><th class="num">NO</th><th>Tanggal</th><th>No BKK</th><th>Keterangan</th><th class="num">Nominal</th></tr></thead>
+        <tbody>${riwTarik.map((r, i) => `
+          <tr>
+            <td class="num muted">${i + 1}</td>
+            <td class="nowrap">${tglLabel(r.tanggal)}</td>
+            <td class="nowrap"><strong>${esc(r.no_bkk || '')}</strong></td>
+            <td>${esc(r.keterangan || r.akun || '-')}</td>
+            <td class="num neg">${fmt(r.nominal)}</td>
+          </tr>`).join('')}</tbody>
+        <tfoot><tr style="background:var(--surface-2)">
+          <td colspan="3"><strong>Total ${riwTarik.length} tarik tunai</strong></td>
+          <td></td>
+          <td class="num neg"><strong>${fmt(totTarik)}</strong></td>
+        </tr></tfoot>
+      </table></div>
+    </div>` : ''}
 
     <div class="grid grid-3 mt">
       <div class="stat iuran"><div class="stat-ico">📒</div><div class="stat-label">Jumlah Jurnal Kas Keluar</div>
@@ -3244,12 +3295,14 @@ async function pageKaskusKeluar() {
   if (f.sampai) qs.set('sampai', f.sampai);
   if (f.q) qs.set('q', f.q);
 
-  let d, set, akunP;
+  let d, set, akunP, kred;
   try {
-    [d, set, akunP] = await Promise.all([
+    [d, set, akunP, kred] = await Promise.all([
       API.get('/api/kaskus-keluar' + (qs.toString() ? '?' + qs : '')),
       API.get('/api/pengaturan'),
-      API.get('/api/akun').catch(() => ({}))
+      API.get('/api/akun').catch(() => ({})),
+      /* daftar nama kreditur — utk datalist mode kreditur (Biaya Angsuran Hutang) */
+      API.get('/api/kreditur?act=daftar').then(r => (r && r.list) || []).catch(() => [])
     ]);
   } catch (e) {
     c.innerHTML = `<div class="empty"><div class="empty-ico">⚠️</div><p>${esc(e.message || e)}</p>
@@ -3311,6 +3364,9 @@ async function pageKaskusKeluar() {
           <select id="kkj-sumber"><option value="">— Pilih sumber dana —</option>${pemasukan.map(a => `<option value="${esc(a)}">${esc(a)}</option>`).join('')}</select></div>
         ${peranUpj() ? '' : `<div class="field"><label>Jenis Transaksi</label><select id="kkj-jenis">${['Cas', 'BRI', 'BSI', 'BPD'].map(v => `<option ${v === 'Cas' ? 'selected' : ''}>${v}</option>`).join('')}</select></div>`}
         <div class="field"><label>Nominal (Rp)</label><input type="number" id="kkj-nom" min="1" step="1000" placeholder="0"></div>
+        <div class="field grow" id="kkj-f-nama" hidden><label id="kkj-lbl-nama">Nama Kreditur</label>
+          <input id="kkj-nama" list="kkj-dl-kreditur" placeholder="pilih nama kreditur… atau ketik nama baru" autocomplete="off">
+          <datalist id="kkj-dl-kreditur">${(Array.isArray(kred) ? kred : []).map(k => `<option value="${esc(k.nama)}">${esc(k.catatan || 'kreditur terdaftar')}</option>`).join('')}</datalist></div>
         <div class="field grow" id="kkj-f-dib"><label>Dibayarkan kepada</label><input id="kkj-dib" placeholder="diketik manual — tampil di kwitansi BKK"></div>
         <div class="field grow"><label>Keterangan</label><input id="kkj-ket" placeholder="mis. Listrik aula November"></div>
         <div class="field field-btn"><label>&nbsp;</label>
@@ -3370,7 +3426,8 @@ async function pageKaskusKeluar() {
       </div>
     </div>`;
 
-  /* --- entry kas keluar: format Jurnal Kas admin — tanpa preset (sumber dana bebas, nama tak dirender) --- */
+  /* --- entry kas keluar: format Jurnal Kas admin — tanpa preset (sumber dana bebas);
+     field nama hanya tampil pada mode kreditur (akun Biaya Angsuran Hutang) --- */
   buktiReset();
   buktiPasangFile('kkj-nt-pick', 'kkj-nt-file', 'kkj-nt-prev', 'kkj-nt-del', 'nota');
   const bTTD = $('#kkj-ttd-open');
@@ -3386,6 +3443,10 @@ async function pageKaskusKeluar() {
   const akunEl   = $('#kkj-akun');
   const fAkun    = $('#kkj-f-akun');
   const fDib     = $('#kkj-f-dib');
+  const namaKEl  = $('#kkj-nama');
+  const fNamaK   = $('#kkj-f-nama');
+  const lblNamaK = $('#kkj-lbl-nama');
+  const dibEl    = $('#kkj-dib');
   /* akun keluar kanonik utk sumber kas khusus — resolusi rename, dicek ke daftar akun pengeluaran */
   const akunKeluarDari = (cfg) => {
     if (!cfg) return '';
@@ -3394,6 +3455,36 @@ async function pageKaskusKeluar() {
     const lo = String(kini).toLowerCase();
     return akunKeluar.find(a => String(a).toLowerCase() === lo) || '';
   };
+  /* mode kreditur — akun pengeluaran "Biaya Angsuran Hutang" (ikut rename via peta):
+     field nama berubah jadi NAMA KREDITUR & "Dibayarkan kepada" terisi otomatis (pola form admin) */
+  const akunKreditur = () => {
+    if (fAkun && fAkun.hidden) return '';   // sumber kas khusus → akun dikunci, bukan mode kreditur
+    const v = String(akunEl.value || '').toLowerCase();
+    if (!v) return '';
+    const harap = String(upjAkunKini('Biaya Angsuran Hutang', peta) || '').toLowerCase();
+    return harap !== '' && v === harap ? 'Biaya Angsuran Hutang' : '';
+  };
+  const toggleKreditur = () => {
+    const mode = akunKreditur();
+    const aktif = !!mode;
+    if (fNamaK) fNamaK.hidden = !aktif;
+    if (lblNamaK) lblNamaK.textContent = 'Nama Kreditur';
+    if (!namaKEl) return;
+    if (aktif) {
+      namaKEl.setAttribute('list', 'kkj-dl-kreditur');
+      namaKEl.placeholder = 'pilih nama kreditur… atau ketik nama baru';
+      const v = namaKEl.value.trim();
+      /* "Dibayarkan kepada" ikut memakai nama kreditur selama belum diketik user */
+      if (dibEl && (dibEl.value.trim() === '' || dibEl.dataset.auto === '1')) {
+        dibEl.value = v;
+        if (v) dibEl.dataset.auto = '1'; else delete dibEl.dataset.auto;
+      }
+    } else if (dibEl && dibEl.dataset.auto === '1') {
+      dibEl.value = ''; delete dibEl.dataset.auto;
+    }
+  };
+  if (dibEl) dibEl.addEventListener('input', () => { delete dibEl.dataset.auto; });
+  if (namaKEl) { namaKEl.oninput = toggleKreditur; namaKEl.onchange = toggleKreditur; }
   /* persis jurnalToggleKKKeluar admin: sumber kas khusus → sembunyikan Akun Pengeluaran
      & Dibayarkan, akun keluar terisi otomatis; sumber lain (Kas/Bank/…) → kedua kolom tampil */
   const toggleKK = () => {
@@ -3410,11 +3501,15 @@ async function pageKaskusKeluar() {
       if (kini === '' || sisaKKLain) akunEl.value = harap;
     }
     upjIsiNoBkk(bkkEl, sumberEl.value, autoBkk);
+    toggleKreditur();   // akun keluar "Biaya Angsuran Hutang" → mode kreditur
   };
   sumberEl.onchange = toggleKK;
+  akunEl.onchange = toggleKreditur;
+  toggleKreditur();
   $('#kkj-reset').onclick = () => {
     $('#kkj-tgl').value = today(); $('#kkj-nom').value = ''; $('#kkj-ket').value = '';
     akunEl.value = ''; $('#kkj-dib').value = ''; sumberEl.value = '';
+    if (namaKEl) namaKEl.value = '';
     const jJenisK = $('#kkj-jenis'); if (jJenisK) jJenisK.value = 'Cas';
     autoBkk.on = true; bkkEl.value = '';
     buktiReset();
@@ -3422,6 +3517,7 @@ async function pageKaskusKeluar() {
     toggleKK();
   };
   $('#kkj-simpan').onclick = async () => {
+    const modeKred = akunKreditur();
     const payload = {
       arah: 'keluar',
       tanggal: $('#kkj-tgl').value,
@@ -3432,12 +3528,21 @@ async function pageKaskusKeluar() {
       jenis_transaksi: (peranUpj() || !$('#kkj-jenis')) ? 'Cas' : $('#kkj-jenis').value,
       nominal: Number($('#kkj-nom').value),
       keterangan: $('#kkj-ket').value.trim(),
-      dibayarkan: $('#kkj-dib').value.trim()
+      dibayarkan: (dibEl ? dibEl.value : '').trim()
     };
+    if (modeKred) {
+      /* akun Biaya Angsuran Hutang — nama = kreditur, bukan santri */
+      payload.nama = namaKEl ? namaKEl.value.trim() : '';
+      payload.santri_id = '';
+      payload.kelas = '';
+    }
     buktiKePayload(payload, 'nota', 'bukti_nota_b64', 'hapus_bukti_nota');
     buktiKePayload(payload, 'ttd', 'ttd_b64', 'hapus_ttd_penerima');
     if (!payload.tanggal || !payload.akun || !payload.sumber_dana || !(payload.nominal > 0)) {
       return toast('Tanggal, akun pengeluaran, sumber dana & nominal wajib diisi', 'error');
+    }
+    if (modeKred && !payload.nama) {
+      return toast('Nama kreditur wajib diisi untuk akun ' + modeKred, 'error');
     }
     const btn = $('#kkj-simpan');
     btn.disabled = true; btn.textContent = '⏳ Menyimpan…';
@@ -4813,7 +4918,7 @@ function bukaSlip(b, it) {
   $('#sl-tautan').onclick = salin;
 
   $('#sl-cetak').onclick = async () => {
-    try { await cetakDokumenGambar(await slipJPG(), 'Slip Gaji'); }
+    try { await cetakDokumenGambar(await slipJPG(), 'Slip Gaji', false, true); }
     catch (e) { toast(e.message, 'error'); }
   };
   $('#sl-jpg').onclick = async () => {
@@ -4887,6 +4992,19 @@ function pasangZoomSlip(doc) {
         el.style.transform = 'scale(' + f.s + ')';
         el.style.transformOrigin = 'top left';
         el.style.marginBottom = (el.offsetHeight * (f.s - 1)) + 'px';
+      }
+      /* jaring pengaman: bila tinggi visual setelah zoom masih melebihi tinggi isi halaman
+         (pembulatan sub-piksel / reflow sesudah gambar termuat), perkecil sekali lagi —
+         slip TIDAK BOLEH pernah tumpah ke halaman ke-2 */
+      const hz = el.getBoundingClientRect().height;
+      if (hz > sasaran && hz > 0) {
+        const k = (sasaran / hz) * 0.999;
+        if (pakaiZoom) {
+          el.style.zoom = f.s * k;
+        } else {
+          el.style.transform = 'scale(' + (f.s * k) + ')';
+          el.style.marginBottom = (el.offsetHeight * (f.s * k - 1)) + 'px';
+        }
       }
     });
   } catch (e) {}
@@ -8642,7 +8760,9 @@ const KW3_LAYOUT = `
 *, *::before, *::after { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
 html, body { margin:0; padding:0; background:#fff; }
 .kw3-hal { display:flex; flex-direction:column; height:319mm; width:205mm; margin:0 auto; page-break-after: always; break-after: page;
-  page-break-inside: avoid; break-inside: avoid; }
+  page-break-inside: avoid; break-inside: avoid;
+  /* jarak 1 baris kosong (~4 mm = tinggi 1 baris teks 10,5px × 1,45) antar kwitansi */
+  gap: 4mm; }
 .kw3-hal:last-child { page-break-after: auto; break-after: auto; }
 .kw3-slot { flex:1 1 0; min-height:0; overflow:hidden; position:relative; }
 .kw3-slot .kw-receipt, .kw3-slot .kw-doc { transform-origin: top left; border-radius:0; margin:0; }
@@ -9715,7 +9835,7 @@ async function kwitansiCanvas(x, set, _W, _imgs, _k) {
 
 /* Cetak = gambar dokumen (JPG/PNG) lewat #kw-print-img — sama dgn tampilan pratinjau.
    lanskap = cetak di kertas A4 lanskap (dipakai kwitansi BKM yang kini berorientasi ke samping) */
-function cetakDokumenGambar(src, alt, lanskap) {
+function cetakDokumenGambar(src, alt, lanskap, f4) {
   return new Promise((resolve) => {
     let box = document.getElementById('kw-print-img');
     if (!box) {
@@ -9734,12 +9854,20 @@ function cetakDokumenGambar(src, alt, lanskap) {
       pg.id = 'kw-page-lanskap';
       pg.textContent = '@page { size: A4 landscape; margin: 12mm; }';
       document.head.appendChild(pg);
+    } else if (f4) {
+      /* slip gaji: F4 potrait + gambar dibatasi 200x320 mm → 1 slip = 1 halaman */
+      pg = document.createElement('style');
+      pg.id = 'kw-page-f4';
+      pg.textContent = '@page { size: 210mm 330mm; margin: 0.5cm; }';
+      document.head.appendChild(pg);
+      document.body.classList.add('kw-f4');
     }
     document.body.classList.add('print-kwitansi-img');
     let sudah = false;
     const selesai = () => { if (sudah) return; sudah = true; resolve(); };
     const bersih = () => {
       document.body.classList.remove('print-kwitansi-img');
+      document.body.classList.remove('kw-f4');
       if (pg) { pg.remove(); pg = null; }
       box.remove();
       window.removeEventListener('afterprint', bersih);

@@ -749,6 +749,13 @@ function upj_otorisasi(string $p, string $method, array $body, ?string $id, arra
         if (!in_array($method, ['GET', 'POST'], true)) { fail('Method tidak diizinkan', 405); }
         return;
     }
+    /* daftar nama kreditur utk datalist mode kreditur (akun Biaya Angsuran Hutang) — baca saja */
+    if ($p === 'kreditur') {
+        if ($method !== 'GET' || (string)($_GET['act'] ?? '') !== 'daftar') {
+            fail('Akun UPJ hanya bisa membaca daftar kreditur', 403);
+        }
+        return;
+    }
     if ($p === 'jurnal') {
         if ($method === 'GET') { $_GET['arah'] = 'keluar'; return; }   // sisi keluar saja
         if ($method === 'POST') {
@@ -5664,17 +5671,45 @@ if ($p === 'saldo-bank') {
         foreach (daftar_bank() as $kode) {
             $banks[] = ['kode' => $kode, 'nama' => 'Bank ' . $kode, 'saldo' => $s[$kode], 'awal' => $aw[$kode]];
         }
+        /* riwayat tarik tunai bank → cash (milik admin) */
+        $riwayat = array_reverse($db['tarik_tunai'] ?? []);
+        /* riwayat tarik tunai yang DITARIK PENGGUNA UPJ — baris jurnal "Tarik Tunai…"
+           & tipe=setor-admin (pencatat=upj); dipakai kartu Dashboard UPJ & tabel admin */
+        $riwayatUpj = [];
+        foreach ($db['jurnal'] as $x) {
+            if (($x['arah'] ?? '') !== 'keluar') { continue; }
+            if ((string)($x['pencatat'] ?? '') !== 'upj') { continue; }
+            $tipeUpj = (string)($x['tipe'] ?? '') === 'setor-admin'
+                    || stripos((string)($x['akun'] ?? ''), 'Tarik Tunai') === 0;
+            if (!$tipeUpj) { continue; }
+            $riwayatUpj[] = [
+                'tanggal'    => (string)($x['tanggal'] ?? ''),
+                'no_bkk'     => (string)($x['no_bkk'] ?? ''),
+                'akun'       => (string)($x['akun'] ?? ''),
+                'keterangan' => (string)($x['keterangan'] ?? ''),
+                'nominal'    => (float)($x['nominal'] ?? 0),
+            ];
+        }
+        usort($riwayatUpj, function ($a, $b) {
+            $c = strcmp($b['tanggal'], $a['tanggal']);
+            return $c !== 0 ? $c : strcmp($b['no_bkk'], $a['no_bkk']);
+        });
         out([
             'banks'   => $banks,
             'cash'    => $s['Cas'],
             'total'   => $s['total'],
+            /* pengeluaran dicatat UPJ yang TIDAK mengurangi Saldo CASH — komponen
+               Rekonsiliasi (baris "Penjelas selisih") di halaman Saldo Akun Pemasukan */
+            'upj_keluar' => $s['upj_keluar'],
             /* saldo riil 3 akun kas khusus — hanya tampilan (uang santri); mutasinya
                sudah ikut Saldo CASH (lewat Cas) atau saldo bank */
             'kas_khusus' => $s['kas_khusus'],
             /* saldo awal kas khusus (kolom Data Santri) — dikurangi saat membentuk
                `cash`, dipakai tabel Rekonsiliasi di halaman Saldo Akun Pemasukan */
             'kas_khusus_awal' => $s['kas_khusus_awal'],
-            'riwayat' => array_reverse($db['tarik_tunai'] ?? []),
+            'riwayat' => $riwayat,
+            /* tarik tunai yang dilakukan pengguna UPJ (lihat catatan di atas) */
+            'riwayat_upj' => $riwayatUpj,
             'saldo_awal_bank' => $aw,
             /* saldo awal efektif kas — hanya untuk tampilan tahun carry-over */
             'saldo_awal_cash'   => saldo_awal_cash($db),
