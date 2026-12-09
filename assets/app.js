@@ -2924,7 +2924,7 @@ async function pageSaldoAkun() {
     ['Saldo awal' + (Number(bk.carry) ? ' (carry-over tahun sebelumnya)' : ' kas tunai'), Number(rc.awal) || 0],
     ['+ Pemasukan Cas — seluruh pemasukan bukan bank', Number(rc.masuk) || 0],
     ['+ Tarik Tunai Bank → cash', Number(rc.tarik_bank) || 0],
-    ['− Pengeluaran admin (kas khusus & pondok)', -(Number(rc.admin) || 0)],
+    ['− Pengeluaran admin (kas khusus & pondok) — entry lewat halaman admin, TANPA pengeluaran UPJ', -(Number(rc.admin) || 0)],
     ['− Tarik Tunai UPJ', -(Number(rc.tarik_upj) || 0)],
   ];
   const rincianCashTabel = `<div class="table-wrap"><table>
