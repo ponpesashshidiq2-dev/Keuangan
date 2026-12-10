@@ -5019,7 +5019,8 @@ if ($p === 'mutasi') {
             $list[] = $row;
         }
 
-        // rekap SALDO AKHIR PER SANTRI pada periode yang sama (tanpa filter q/jenis/arah)
+        // rekap SALDO AKHIR PER SANTRI pada periode yang sama (tanpa filter jenis/arah;
+        // q ikut menyaring nama/kelas — pencarian kotak Cari di tab Rekap ikut berpengaruh)
         $perSantri = [];
         /* saldo awal kolom Data Santri — santri tanpa mutasi pun tetap muncul bila saldo awalnya isi */
         foreach ($db['santri'] as $sAw) {
@@ -5070,6 +5071,12 @@ if ($p === 'mutasi') {
             $r['saldo'] = $r['saldo_awal'] + $r['masuk'] - $r['keluar'];
             if ($r['masuk'] == 0 && $r['keluar'] == 0 && $r['saldo'] == 0) { continue; }
             $rekapSantri[] = $r;
+        }
+        if ($q !== '') {
+            $rekapSantri = array_values(array_filter($rekapSantri, function ($r) use ($q) {
+                return stripos((string)$r['nama'], $q) !== false
+                    || stripos((string)($r['kelas'] ?? ''), $q) !== false;
+            }));
         }
         usort($rekapSantri, function ($a, $b) {
             if ($a['saldo'] != $b['saldo']) { return $b['saldo'] <=> $a['saldo']; }
