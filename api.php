@@ -514,19 +514,48 @@ function auth_publik(string $p, string $method, ?string $act, array $body): bool
     return false;
 }
 
-/** Validasi kunci server-to-server Portal Wali (header X-Portal-Key, min 16 karakter) */
+/** Validasi kunci server-to-server Portal Wali (header X-Portal-Key, min 16 karakter).
+ *  Kunci diterima dari salah satu sumber (salah satu yang cocok sudah cukup):
+ *  env proses server, file .env di folder aplikasi (PORTAL_WALI_KEY=...),
+ *  file .portal_key (data/, root, atau api/), atau Pengaturan → Kunci Portal Wali. */
 function portal_key_valid(array $db): bool {
     $provided = trim((string)($_SERVER['HTTP_X_PORTAL_KEY'] ?? ''));
+    if ($provided === '' && function_exists('getallheaders')) {
+        foreach ((array)@getallheaders() as $hk => $hv) {
+            if (strtolower((string)$hk) === 'x-portal-key') { $provided = trim((string)$hv); break; }
+        }
+    }
     if ($provided === '') { return false; }
 
     $candidates = [];
     $envKey = trim((string)getenv('PORTAL_WALI_KEY'));
     if ($envKey !== '') { $candidates[] = $envKey; }
 
-    $keyFile = __DIR__ . '/data/.portal_key';
-    if (is_file($keyFile) && is_readable($keyFile)) {
-        $fileKey = trim((string)@file_get_contents($keyFile));
-        if ($fileKey !== '') { $candidates[] = $fileKey; }
+    /* getenv() TIDAK membaca file .env — pola yang sama seperti aplikasi
+       Tahfidz: bila admin menaruh PORTAL_WALI_KEY di .env folder ini, kunci
+       itu harus ikut dicari di sini (dulu tidak, sehingga kunci "sudah sama"
+       tetap ditolak dan sync Bendahara selalu gagal). */
+    $envFile = __DIR__ . '/.env';
+    if (is_file($envFile) && is_readable($envFile)) {
+        foreach ((array)@file($envFile, FILE_IGNORE_NEW_LINES) as $baris) {
+            $baris = trim((string)$baris);
+            if ($baris === '' || $baris[0] === '#') continue;
+            if (preg_match('/^PORTAL_WALI_KEY\s*=\s*(.*)$/', $baris, $m)) {
+                $v = trim($m[1]);
+                if (strlen($v) >= 2 && (($v[0] === '"' && str_ends_with($v, '"')) || ($v[0] === "'" && str_ends_with($v, "'")))) {
+                    $v = substr($v, 1, -1);
+                }
+                if ($v !== '') { $candidates[] = $v; }
+            }
+        }
+    }
+
+    foreach (['data/.portal_key', '.portal_key', 'api/.portal_key'] as $rel) {
+        $keyFile = __DIR__ . '/' . $rel;
+        if (is_file($keyFile) && is_readable($keyFile)) {
+            $fileKey = trim((string)@file_get_contents($keyFile));
+            if ($fileKey !== '') { $candidates[] = $fileKey; }
+        }
     }
 
     $cfgKey = trim((string)($db['pengaturan']['portal_wali_key'] ?? ''));
@@ -537,6 +566,9 @@ function portal_key_valid(array $db): bool {
             return true;
         }
     }
+    /* jangan catat kuncinya — cukup jumlah sumber & panjang kiriman untuk diagnosis */
+    error_log('[bendahara] X-Portal-Key Portal Wali ditolak: ' . count($candidates)
+        . ' kandidat terkonfigurasi (env/.env/file/pengaturan), kunci kiriman ' . strlen($provided) . ' karakter');
     return false;
 }
 
@@ -2066,7 +2098,7 @@ if ($p === 'wa') {
 if ($p === 'pengaturan') {
     if ($method === 'GET') { out(pengaturan_versi($db['pengaturan'])); }
     if ($method === 'PUT') {
-        foreach (['nama_pesantren', 'alamat', 'kota', 'tahun_ajaran', 'logo_teks', 'nama_mudir', 'nama_bendahara', 'web', 'telp', 'wa_bridge_url', 'wa_bridge_key', 'tanggal_kepulangan'] as $k) {
+        foreach (['nama_pesantren', 'alamat', 'kota', 'tahun_ajaran', 'logo_teks', 'nama_mudir', 'nama_bendahara', 'web', 'telp', 'wa_bridge_url', 'wa_bridge_key', 'portal_wali_key', 'tanggal_kepulangan'] as $k) {
             if (isset($body[$k])) { $db['pengaturan'][$k] = (string)$body[$k]; }
         }
         if (isset($body['saldo_awal'])) { $db['pengaturan']['saldo_awal'] = (float)$body['saldo_awal']; }

@@ -11055,6 +11055,21 @@ async function pagePengaturan() {
       </div>
     </div>
 
+    <div class="card mt" id="sec-portal">
+      <div class="card-head"><h3>🔗 Kunci Portal Wali (Server-to-Server)</h3></div>
+      <div class="card-pad">
+        <p class="hint" style="margin-top:0">Kunci rahasia yang dipakai <strong>Portal Wali</strong> untuk mengambil data santri dari aplikasi ini (sinkronisasi santri &amp; menu Keuangan) lewat header <code>X-Portal-Key</code>. Kunci ini <strong>harus sama persis</strong> dengan <code>PORTAL_WALI_KEY</code> di <code>api/.env</code> Portal Wali (minimal 16 karakter). Alternatifnya, taruh kunci yang sama di file <code>data/.portal_key</code> atau di <code>.env</code> (<code>PORTAL_WALI_KEY=...</code>) pada folder aplikasi ini — salah satu sumber yang cocok sudah diterima.</p>
+        <div class="form-grid">
+          <div class="field"><label>Kunci Portal Wali (X-Portal-Key)</label>
+            <input id="pw-key" type="password" placeholder="minimal 16 karakter — samakan dengan PORTAL_WALI_KEY di Portal" value="${esc(p.portal_wali_key || '')}" autocomplete="off"></div>
+        </div>
+        <div class="flex" style="gap:8px;flex-wrap:wrap">
+          <button class="btn btn-primary" id="pw-simpan">💾 Simpan Kunci</button>
+        </div>
+        <p class="hint" id="pw-pesan" style="margin-bottom:0"></p>
+      </div>
+    </div>
+
     <div class="card mt" id="sec-drive">
       <div class="card-head"><h3>☁️ Arsip Google Drive</h3><span class="badge belum" id="gd-badge">…</span></div>
       <div class="card-pad">
@@ -11278,6 +11293,20 @@ async function pagePengaturan() {
     const lb = $('#wb-aktif-label');
     if (lb) lb.innerHTML = 'WhatsApp Aktif: <strong>' + esc(teks || (aktif ? 'Aktif' : 'Tidak Aktif')) + '</strong>';
   };
+  /* --- Kunci Portal Wali (X-Portal-Key server-to-server) --- */
+  const pwSimpanBtn = $('#pw-simpan');
+  if (pwSimpanBtn) pwSimpanBtn.onclick = async () => {
+    pwSimpanBtn.disabled = true;
+    try {
+      const key = ($('#pw-key').value || '').trim();
+      if (key.length > 0 && key.length < 16) { toast('Kunci Portal Wali minimal 16 karakter', 'error'); return; }
+      await API.put('/api/pengaturan', { portal_wali_key: key });
+      p.portal_wali_key = key;
+      toast('Kunci Portal Wali disimpan — samakan dengan PORTAL_WALI_KEY di Portal Wali');
+    } catch (e) { toast(e.message, 'error'); }
+    finally { pwSimpanBtn.disabled = false; }
+  };
+
   const wbSimpan = async () => {
     const url = ($('#wb-url').value || '').trim(), key = ($('#wb-key').value || '').trim();
     if ((p.wa_bridge_url || '') !== url || (p.wa_bridge_key || '') !== key) {
