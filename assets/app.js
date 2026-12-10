@@ -185,75 +185,98 @@ $('#modalClose').onclick = closeModal;
 $('#modalBackdrop').addEventListener('click', (e) => { if (e.target.id === 'modalBackdrop') closeModal(); });
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeModal(); });
 
-/* ---- Jaga fokus, kursor & teks input pencarian saat render ulang ----
-   Tiap render halaman menulis ulang seluruh #content sehingga input pencarian
-   dicabut dari DOM: fokus pindah ke body dan huruf yang diketik saat data masih
-   dimuat ikut hilang. Alurnya:
-     pasangCari  → debounce, set state.q, render berulang bila ada ketikan baru
-     cariSebelum → dipanggil TEPAT sebelum innerHTML: baca teks terkini dari DOM
-     cariPulih   → setelah render: kembalikan fokus + kursor */
-const CARI_STATE = {};      // id → fungsi pengambil objek state terkini (() => STATE.jurnal)
-const CARI = { ubah: false };
-const CARI_REQ = {};        // id → permintaan render terakhir yang belum diproses
-const CARI_BUSY = {};       // id → sedang render
+/* ---- Pencarian menyaring baris di tempat — TANPA render ulang halaman ----
+   Mengetik di kotak cari tidak lagi memicu render (yang dulu membuat halaman
+   berkedip & fokus lompat): teks dicocokkan ke isi tiap baris tabel, baris yang
+   tidak cocok disembunyikan, lalu cfg.hitung() memperbarui kartu statistik /
+   total dari baris yang masih tampil. cariSebelum() tetap dipakai sebelum
+   innerHTML supaya teks terakhir tersimpan ke state dan diterapkan lagi pada
+   render berikutnya (ganti tanggal / filter lain). */
+const CARI_STATE = {};   // id → fungsi pengambil objek state terkini (() => STATE.jurnal)
+const CARI_TABEL = {};   // id → { tabel, hitung } pasangan terakhir
 
 function cariSebelum(id) {
-  CARI.ubah = false;
   const el = document.getElementById(id);
   const ambil = CARI_STATE[id];
   if (!el || !ambil) return;
   const f = ambil();
-  if (!f) return;
-  const v = el.value.trim();
-  if (String(f.q || '').trim() !== v) { f.q = v; CARI.ubah = true; }
+  if (f) f.q = el.value.trim();
 }
-function cariJaga(id) {
-  const el = document.getElementById(id);
-  if (!el || document.activeElement !== el) return null;
-  return { id, el, pos: typeof el.selectionStart === 'number' ? el.selectionStart : el.value.length };
-}
-function cariPulih(j) {
-  if (!j) return;
-  const el = document.getElementById(j.id);
-  if (!el || el === j.el) return;                                   /* tidak ada render ulang */
-  if (document.activeElement && document.activeElement !== document.body) return;   /* user sudah pindah */
-  el.focus();
-  const p = Math.min(j.pos, el.value.length);
-  try { el.setSelectionRange(p, p); } catch (e) {}
-}
-async function cariJalan(id) {
-  CARI_BUSY[id] = true;
-  try {
-    while (CARI_REQ[id]) {
-      const r = CARI_REQ[id]; CARI_REQ[id] = null;
-      const f = r.ambil(); if (f) f.q = String(r.nilai || '').trim();
-      CARI.ubah = false;
-      const j = cariJaga(id);
-      try { await r.render(); } finally { cariPulih(j); }
-      if (CARI.ubah) {   /* ada ketikan saat data dimuat → render ulang dengan teks terbaru */
-        const el = document.getElementById(id);
-        CARI_REQ[id] = { ambil: r.ambil, render: r.render, nilai: el ? el.value : r.nilai };
-      }
-    }
-  } finally {
-    CARI_BUSY[id] = false;
-    if (CARI_REQ[id]) cariJalan(id);
+
+/* set teks elemen bila ada — dipakai hitung() memperbarui kartu / judul / total */
+function setTeks(id, v) { const e = document.getElementById(id); if (e) e.textContent = v; }
+
+/* indeks baris yang masih tampil pada sebuah tabel (baris penanda filter-kosong
+   dilewati; indeks dihitung di antara baris data saja) — utk ekspor CSV.
+   Mengembalikan null bila tabelnya tidak ada di halaman ini. */
+function indeksTerlihat(tabelSel) {
+  const tbl = $(tabelSel);
+  const tb = tbl && tbl.tBodies[0];
+  if (!tb) return null;
+  const out = []; let n = 0;
+  for (const tr of tb.rows) {
+    if (tr.classList.contains('filter-kosong')) continue;
+    if (tr.style.display !== 'none') out.push(n);
+    n++;
   }
+  return out;
 }
-/* pasang handler pencarian ber-debounced yang fokusnya tetap setelah render */
-function pasangCari(id, ambil, render, jeda) {
-  CARI_STATE[id] = ambil;
+
+/* teks pencarian baris: isi sel TANPA kolom aksi (tombol Edit/Hapus ikut
+   menyembunyikan baris kalau ikut dicocokkan) — disimpan sekali di data-cari */
+function teksBaris(tr, lewati0) {
+  if (!tr.dataset.cari) {
+    const sel = [...tr.cells].filter((td, i) => !(lewati0 && i === 0) && !td.classList.contains('actions'));
+    tr.dataset.cari = sel.map(td => td.textContent).join(' ').toLowerCase();
+  }
+  return tr.dataset.cari;
+}
+
+/* pasang filter di tempat pada kotak pencarian id;
+   cfg = { tabel: '#id-tabel', hitung?: (vis, q) => void, nomor?: true }
+   vis = indeks baris yang masih tampil (urut = urut data sumber) */
+function pasangFilterTabel(id, cfg) {
+  CARI_STATE[id] = cfg.ambil;
+  CARI_TABEL[id] = cfg;
   const el = document.getElementById(id);
-  if (!el) return;
-  let tId;
-  el.oninput = () => {
-    const nilai = el.value;
-    clearTimeout(tId);
-    tId = setTimeout(() => {
-      CARI_REQ[id] = { ambil, render, nilai };
-      if (!CARI_BUSY[id]) cariJalan(id);
-    }, jeda || 400);
+  const tbl = cfg.tabel ? $(cfg.tabel) : null;
+  const tbody = tbl && tbl.tBodies[0];
+  if (!el || !tbody) return;
+  /* baris penanda "tidak ada hasil" — dibuat sekali, di luar pemetaan indeks */
+  let kosong = tbody.querySelector('tr.filter-kosong');
+  if (!kosong) {
+    kosong = document.createElement('tr');
+    kosong.className = 'filter-kosong';
+    const td = document.createElement('td');
+    td.colSpan = (tbl.tHead && tbl.tHead.rows[0] ? tbl.tHead.rows[0].cells.length : 1);
+    td.className = 'muted';
+    td.style.textAlign = 'center';
+    kosong.appendChild(td);
+    kosong.style.display = 'none';
+    tbody.appendChild(kosong);
+  }
+  const jalan = () => {
+    const q = el.value.trim().toLowerCase();
+    const f = cfg.ambil();
+    if (f) f.q = el.value.trim();
+    const trs = $$('tbody tr', tbl).filter(tr => tr !== kosong);
+    const vis = [];
+    trs.forEach((tr, i) => {
+      const ok = q === '' || teksBaris(tr, !!cfg.nomor).includes(q);
+      tr.style.display = ok ? '' : 'none';
+      if (ok) {
+        vis.push(i);
+        if (cfg.nomor) { const td = tr.cells[0]; if (td) td.textContent = vis.length; }
+      }
+    });
+    kosong.style.display = (q !== '' && vis.length === 0) ? '' : 'none';
+    if (kosong.style.display === '') {
+      kosong.firstChild.textContent = 'Tidak ada baris yang cocok dengan "' + el.value.trim() + '"';
+    }
+    if (cfg.hitung) cfg.hitung(vis, q);
   };
+  el.oninput = jalan;
+  jalan();   /* terapkan segera: state.q mungkin sudah terisi dari render sebelumnya */
 }
 
 /* =========================================================
@@ -1279,7 +1302,6 @@ async function pageJurnal() {
   const qs = new URLSearchParams();
   if (f.dari) qs.set('dari', f.dari);
   if (f.sampai) qs.set('sampai', f.sampai);
-  if (f.q) qs.set('q', f.q);
   if (f.jenis_transaksi && f.jenis_transaksi !== 'semua') qs.set('jenis_transaksi', f.jenis_transaksi);
   qs.set('arah', f.arah);
 
@@ -1314,14 +1336,14 @@ async function pageJurnal() {
   $('#content').innerHTML = `
     <div class="grid grid-4">
       ${masuk ? `
-      <div class="stat saldo"><div class="stat-ico">💰</div><div class="stat-label">Total Pemasukan</div><div class="stat-value" style="font-size:19px">${fmt(total)}</div><div class="stat-sub">${jumlah} entry jurnal</div></div>
-      <div class="stat"><div class="stat-ico">💵</div><div class="stat-label">Cas</div><div class="stat-value" style="font-size:19px">${fmt(per.Cas)}</div></div>
-      <div class="stat"><div class="stat-ico">🏦</div><div class="stat-label">Transfer Bank</div><div class="stat-value" style="font-size:19px">${fmt(per.BRI + per.BSI + per.BPD)}</div><div class="stat-sub">BRI ${fmt(per.BRI)} · BSI ${fmt(per.BSI)} · BPD ${fmt(per.BPD)}</div></div>
+      <div class="stat saldo"><div class="stat-ico">💰</div><div class="stat-label">Total Pemasukan</div><div class="stat-value" id="j-total-v" style="font-size:19px">${fmt(total)}</div><div class="stat-sub" id="j-jml">${jumlah} entry jurnal</div></div>
+      <div class="stat"><div class="stat-ico">💵</div><div class="stat-label">Cas</div><div class="stat-value" id="j-cas-v" style="font-size:19px">${fmt(per.Cas)}</div></div>
+      <div class="stat"><div class="stat-ico">🏦</div><div class="stat-label">Transfer Bank</div><div class="stat-value" id="j-trf-v" style="font-size:19px">${fmt(per.BRI + per.BSI + per.BPD)}</div><div class="stat-sub" id="j-trf-s">BRI ${fmt(per.BRI)} · BSI ${fmt(per.BSI)} · BPD ${fmt(per.BPD)}</div></div>
       <div class="stat iuran"><div class="stat-ico">📒</div><div class="stat-label">BKM Tahun Ini</div><div class="stat-value">${(next.no_bkm || '').split('/').pop()}</div><div class="stat-sub">nomor berikutnya: ${esc(next.no_bkm || '-')}<br>jumlah kas masuk: <strong class="pos">${lapTahun && lapTahun.ringkas ? fmt(lapTahun.ringkas.masuk) : '-'}</strong></div></div>`
       : `
-      <div class="stat saldo"><div class="stat-ico">💸</div><div class="stat-label">Total Pengeluaran</div><div class="stat-value" style="font-size:19px">${fmt(total)}</div><div class="stat-sub">${jumlah} entry jurnal</div></div>
-      <div class="stat"><div class="stat-ico">💵</div><div class="stat-label">Cas</div><div class="stat-value" style="font-size:19px">${fmt(per.Cas)}</div></div>
-      <div class="stat"><div class="stat-ico">🏦</div><div class="stat-label">Transfer Bank</div><div class="stat-value" style="font-size:19px">${fmt(per.BRI + per.BSI + per.BPD)}</div><div class="stat-sub">BRI ${fmt(per.BRI)} · BSI ${fmt(per.BSI)} · BPD ${fmt(per.BPD)}</div></div>
+      <div class="stat saldo"><div class="stat-ico">💸</div><div class="stat-label">Total Pengeluaran</div><div class="stat-value" id="j-total-v" style="font-size:19px">${fmt(total)}</div><div class="stat-sub" id="j-jml">${jumlah} entry jurnal</div></div>
+      <div class="stat"><div class="stat-ico">💵</div><div class="stat-label">Cas</div><div class="stat-value" id="j-cas-v" style="font-size:19px">${fmt(per.Cas)}</div></div>
+      <div class="stat"><div class="stat-ico">🏦</div><div class="stat-label">Transfer Bank</div><div class="stat-value" id="j-trf-v" style="font-size:19px">${fmt(per.BRI + per.BSI + per.BPD)}</div><div class="stat-sub" id="j-trf-s">BRI ${fmt(per.BRI)} · BSI ${fmt(per.BSI)} · BPD ${fmt(per.BPD)}</div></div>
       <div class="stat iuran"><div class="stat-ico">📒</div><div class="stat-label">BKK Tahun Ini</div><div class="stat-value" id="j-bkk-v">${(next.no_bkk || '').split('/').pop()}</div><div class="stat-sub" id="j-bkk-s">nomor berikutnya: ${esc(next.no_bkk || '-')}${sumber0 ? '<br>seri kas khusus <strong>' + esc((next.no_bkk || '').split('/')[1] || '') + '</strong> (terpisah)' : ''}</div></div>`}
     </div>
 
@@ -1483,9 +1505,9 @@ async function pageJurnal() {
     </div>
 
     <div class="card">
-      <div class="card-head"><h3>${masuk ? 'Jurnal Pemasukan' : 'Jurnal Pengeluaran'} (${list.length})</h3><span class="muted">Edit / hapus lewat kolom aksi — kas otomatis menyesuaikan</span></div>
+      <div class="card-head"><h3>${masuk ? 'Jurnal Pemasukan' : 'Jurnal Pengeluaran'} <span id="j-judul">(${list.length})</span></h3><span class="muted">Edit / hapus lewat kolom aksi — kas otomatis menyesuaikan</span></div>
       <div class="table-wrap">
-        ${list.length ? `<table>
+        ${list.length ? `<table id="j-tbl">
           <thead><tr>${masuk
             ? `<th>Tanggal</th><th>No BKM</th><th>Nama</th><th>Kelas</th><th>Jenis Tagihan</th><th>Akun</th><th>Jenis Transaksi</th><th class="num">Nominal</th><th></th>`
             : `<th>Tanggal</th><th>No BKK</th><th>Akun Pengeluaran</th><th>Sumber Dana</th><th>Keterangan</th><th>Jenis Transaksi</th><th class="num">Nominal</th><th></th>`}</tr></thead>
@@ -1518,7 +1540,7 @@ async function pageJurnal() {
                 <button class="btn btn-sm btn-danger" data-jdel="${j.id}">Hapus</button>
               </td>
             </tr>`).join('')}</tbody>
-          <tfoot><tr style="background:var(--surface-2)"><td colspan="${masuk ? 7 : 6}"><strong>Total</strong></td><td class="num"><strong>${fmt(total)}</strong></td><td></td></tr></tfoot>
+          <tfoot><tr style="background:var(--surface-2)"><td colspan="${masuk ? 7 : 6}"><strong>Total</strong></td><td class="num"><strong id="j-total-f">${fmt(total)}</strong></td><td></td></tr></tfoot>
         </table>` : `<div class="empty"><div class="empty-ico">📒</div><p>Belum ada jurnal ${masuk ? 'pemasukan' : 'pengeluaran'} pada filter ini.</p></div>`}
       </div>
     </div>`}`;
@@ -2162,8 +2184,31 @@ async function pageJurnal() {
     segarkanNoBkk();   // sumber pindah antar seri → nomor BKK ikut berganti
   };
 
-  /* --- filter (bukan di mode Entry Jurnal — elemennya tidak dirender) --- */
-  pasangCari('j-q', () => STATE.jurnal, () => pageJurnal());
+  /* --- filter (bukan di mode Entry Jurnal — elemennya tidak dirender) ---
+     menyaring baris di tempat tanpa render ulang: kartu Total / Cas / Transfer,
+     judul daftar & total tfoot ikut menyusut mengikuti baris yang tampil --- */
+  pasangFilterTabel('j-q', {
+    ambil: () => STATE.jurnal,
+    tabel: '#j-tbl',
+    hitung: (vis) => {
+      let tot = 0, n = 0;
+      const per = { Cas: 0, BRI: 0, BSI: 0, BPD: 0 };
+      vis.forEach(i => {
+        const j = list[i]; if (!j) return;
+        const nom = Number(j.nominal) || 0;
+        tot += nom; n++;
+        const k = j.jenis_transaksi || 'Cas';
+        if (per[k] !== undefined) per[k] += nom;
+      });
+      setTeks('j-total-v', fmt(tot));
+      setTeks('j-jml', n + ' entry jurnal');
+      setTeks('j-cas-v', fmt(per.Cas));
+      setTeks('j-trf-v', fmt(per.BRI + per.BSI + per.BPD));
+      setTeks('j-trf-s', 'BRI ' + fmt(per.BRI) + ' · BSI ' + fmt(per.BSI) + ' · BPD ' + fmt(per.BPD));
+      setTeks('j-judul', '(' + n + ')');
+      setTeks('j-total-f', fmt(tot));
+    }
+  });
   const elDari = $('#j-dari');
   if (elDari) {
     const applyFilter = () => {
@@ -2519,7 +2564,6 @@ async function pageMutasi(kode) {
   const qs = new URLSearchParams({ sub: cfg.sub });
   if (f.dari) qs.set('dari', f.dari);
   if (f.sampai) qs.set('sampai', f.sampai);
-  if (f.q) qs.set('q', f.q);
   if (f.jenis_transaksi && f.jenis_transaksi !== 'semua') qs.set('jenis_transaksi', f.jenis_transaksi);
   if (f.santri_id) qs.set('santri_id', f.santri_id);
 
@@ -2571,16 +2615,16 @@ async function pageMutasi(kode) {
 
     <div class="grid grid-4">
       <div class="stat saldo"><div class="stat-ico">${cfg.ico}</div><div class="stat-label">Saldo ${esc(cfg.akun)}</div><div class="stat-value" style="font-size:19px">${fmt(data.saldo_akhir)}</div><div class="stat-sub">Saldo awal ${fmt(data.saldo_awal)}</div></div>
-      <div class="stat masuk"><div class="stat-ico">⬆️</div><div class="stat-label">Total Masuk</div><div class="stat-value" style="font-size:19px">${fmt(data.total_masuk)}</div><div class="stat-sub">periode ditampilkan</div></div>
-      <div class="stat keluar"><div class="stat-ico">⬇️</div><div class="stat-label">Total Keluar</div><div class="stat-value" style="font-size:19px">${fmt(data.total_keluar)}</div><div class="stat-sub">periode ditampilkan</div></div>
-      <div class="stat iuran"><div class="stat-ico">📒</div><div class="stat-label">Jumlah Mutasi</div><div class="stat-value">${data.jumlah}</div><div class="stat-sub">baris pada filter ini</div></div>
+      <div class="stat masuk"><div class="stat-ico">⬆️</div><div class="stat-label">Total Masuk</div><div class="stat-value" id="m-masuk-v" style="font-size:19px">${fmt(data.total_masuk)}</div><div class="stat-sub">periode ditampilkan</div></div>
+      <div class="stat keluar"><div class="stat-ico">⬇️</div><div class="stat-label">Total Keluar</div><div class="stat-value" id="m-keluar-v" style="font-size:19px">${fmt(data.total_keluar)}</div><div class="stat-sub">periode ditampilkan</div></div>
+      <div class="stat iuran"><div class="stat-ico">📒</div><div class="stat-label">Jumlah Mutasi</div><div class="stat-value" id="m-jumlah-v">${data.jumlah}</div><div class="stat-sub">baris pada filter ini</div></div>
     </div>
 
     ${upj ? '' : `
     <div class="card card-pad mt no-print">
       <div class="tabs" style="border:none;background:none;padding:0">
         <button type="button" class="tab ${diMutasi ? 'on' : ''}" data-mtab="mutasi">📒 Mutasi</button>
-        <button type="button" class="tab ${diMutasi ? '' : 'on'}" data-mtab="rekap">🧾 Rekap Saldo per Santri (${rekap.length})</button>
+        <button type="button" class="tab ${diMutasi ? '' : 'on'}" data-mtab="rekap">🧾 Rekap Saldo per Santri <span id="m-rtab-jml">(${rekap.length})</span></button>
         <span class="muted" style="font-size:12px;margin-left:auto">Filter tanggal & santri di bawah berlaku untuk mutasi maupun rekap</span>
       </div>
     </div>`}
@@ -2673,9 +2717,9 @@ async function pageMutasi(kode) {
     </div>
 
     ${diMutasi ? `<div class="card">
-      <div class="card-head"><h3>Mutasi ${esc(cfg.label)} (${list.length})</h3><span class="muted">Saldo berjalan per baris — edit / hapus lewat kolom aksi</span></div>
+      <div class="card-head"><h3>Mutasi ${esc(cfg.label)} <span id="m-judul">(${list.length})</span></h3><span class="muted">Saldo berjalan per baris — edit / hapus lewat kolom aksi</span></div>
       <div class="table-wrap">
-        ${list.length ? `<table>
+        ${list.length ? `<table id="m-tbl">
           <thead><tr><th>Tanggal</th><th>No VCH</th><th>Keterangan</th><th>Jenis Transaksi</th><th class="num">Masuk</th><th class="num">Keluar</th><th class="num">Saldo</th><th class="actions"></th></tr></thead>
           <tbody>${list.map(j => {
             const m = j.arah === 'masuk';
@@ -2699,8 +2743,8 @@ async function pageMutasi(kode) {
           }).join('')}</tbody>
           <tfoot><tr style="background:var(--surface-2)">
             <td colspan="4"><strong>Total</strong></td>
-            <td class="num pos"><strong>${fmt(data.total_masuk)}</strong></td>
-            <td class="num neg"><strong>${fmt(data.total_keluar)}</strong></td>
+            <td class="num pos"><strong id="m-ft-masuk">${fmt(data.total_masuk)}</strong></td>
+            <td class="num neg"><strong id="m-ft-keluar">${fmt(data.total_keluar)}</strong></td>
             <td class="num"><strong>${fmt(data.saldo_akhir)}</strong></td><td class="actions"></td>
           </tr></tfoot>
         </table>` : `<div class="empty"><div class="empty-ico">${cfg.ico}</div><p>Belum ada mutasi ${esc(cfg.akun)} pada filter ini.</p></div>`}
@@ -2708,9 +2752,9 @@ async function pageMutasi(kode) {
     </div>` : ''}
 
     ${diMutasi ? '' : `<div class="card">
-      <div class="card-head"><h3>🧾 Rekap Saldo per Santri (${rekap.length})</h3><span class="muted">Saldo akhir ${esc(cfg.akun)} tiap santri pada periode ${periodeTxt}</span></div>
+      <div class="card-head"><h3>🧾 Rekap Saldo per Santri <span id="m-rjudul">(${rekap.length})</span></h3><span class="muted">Saldo akhir ${esc(cfg.akun)} tiap santri pada periode ${periodeTxt}</span></div>
       <div class="table-wrap">
-        ${rekap.length ? `<table>
+        ${rekap.length ? `<table id="m-rtbl">
           <thead><tr><th class="num">#</th><th>Nama Santri</th><th>Kelas</th><th class="num">Saldo Awal</th><th class="num">Masuk</th><th class="num">Keluar</th><th class="num">Saldo Akhir</th></tr></thead>
           <tbody>${rekap.map((r, i) => `
             <tr>
@@ -2723,10 +2767,10 @@ async function pageMutasi(kode) {
               <td class="num"><strong class="${r.saldo < 0 ? 'neg' : ''}">${fmt(r.saldo)}</strong></td>
             </tr>`).join('')}</tbody>
           <tfoot><tr style="background:var(--surface-2)">
-            <td colspan="3"><strong>Total ${rekap.length} santri</strong></td>
-            <td class="num"><strong>${fmt(data.saldo_awal)}</strong></td>
-            <td class="num pos"><strong>${fmt(rekap.reduce((a, r) => a + r.masuk, 0))}</strong></td>
-            <td class="num neg"><strong>${fmt(rekap.reduce((a, r) => a + r.keluar, 0))}</strong></td>
+            <td colspan="3"><strong id="m-rft-jml">Total ${rekap.length} santri</strong></td>
+            <td class="num"><strong id="m-rft-awal">${fmt(data.saldo_awal)}</strong></td>
+            <td class="num pos"><strong id="m-rft-masuk">${fmt(rekap.reduce((a, r) => a + r.masuk, 0))}</strong></td>
+            <td class="num neg"><strong id="m-rft-keluar">${fmt(rekap.reduce((a, r) => a + r.keluar, 0))}</strong></td>
             <td class="num"><strong>${fmt(data.saldo_akhir)}</strong></td>
           </tr></tfoot>
         </table>` : `<div class="empty"><div class="empty-ico">${cfg.ico}</div><p>Belum ada mutasi per santri pada periode ini.</p></div>`}
@@ -2811,8 +2855,42 @@ async function pageMutasi(kode) {
     }
   }
 
-  /* --- filter --- */
-  pasangCari('m-q', () => STATE.mutasi[kode], () => pageMutasi(kode));
+  /* --- filter: menyaring baris di tempat tanpa render ulang halaman --- */
+  pasangFilterTabel('m-q', {
+    ambil: () => STATE.mutasi[kode],
+    tabel: diMutasi ? '#m-tbl' : '#m-rtbl',
+    nomor: !diMutasi,
+    hitung: (vis) => {
+      if (diMutasi) {
+        let masuk = 0, keluar = 0;
+        vis.forEach(i => {
+          const j = list[i]; if (!j) return;
+          if (j.arah === 'masuk') masuk += Number(j.nominal) || 0; else keluar += Number(j.nominal) || 0;
+        });
+        setTeks('m-masuk-v', fmt(masuk));
+        setTeks('m-keluar-v', fmt(keluar));
+        setTeks('m-jumlah-v', String(vis.length));
+        setTeks('m-judul', '(' + vis.length + ')');
+        setTeks('m-ft-masuk', fmt(masuk));
+        setTeks('m-ft-keluar', fmt(keluar));
+        /* kartu Saldo & sel Saldo akhir sengaja tidak diubah — angka periode, bukan jumlah baris */
+      } else {
+        let awal = 0, masuk = 0, keluar = 0;
+        vis.forEach(i => {
+          const r = rekap[i]; if (!r) return;
+          awal  += Number(r.saldo_awal) || 0;
+          masuk += Number(r.masuk) || 0;
+          keluar+= Number(r.keluar) || 0;
+        });
+        setTeks('m-rjudul', '(' + vis.length + ')');
+        setTeks('m-rtab-jml', '(' + vis.length + ')');
+        setTeks('m-rft-jml', 'Total ' + vis.length + ' santri');
+        setTeks('m-rft-awal', fmt(awal));
+        setTeks('m-rft-masuk', fmt(masuk));
+        setTeks('m-rft-keluar', fmt(keluar));
+      }
+    }
+  });
   const applyFilter = () => {
     STATE.mutasi[kode] = Object.assign({}, STATE.mutasi[kode], {
       dari: $('#m-dari').value, sampai: $('#m-sampai').value, q: $('#m-q').value.trim(),
@@ -2824,12 +2902,18 @@ async function pageMutasi(kode) {
   $('#m-reset').onclick = () => { STATE.mutasi[kode] = { tab: f.tab }; pageMutasi(kode); };
   $('#m-csv').onclick = () => {
     const head = ['Tanggal', 'No VCH', 'Arah', 'Nama', 'Akun', 'Sumber Dana', 'Jenis Transaksi', 'Masuk', 'Keluar', 'Saldo', 'Keterangan'];
-    const rows = list.map(j => [
-      j.tanggal, j.no_bkm || j.no_bkk || '', j.arah === 'masuk' ? 'Masuk' : 'Keluar', j.nama || '',
-      j.akun || '', j.sumber_dana || '', j.jenis_transaksi || '',
-      j.arah === 'masuk' ? j.nominal : '', j.arah === 'keluar' ? j.nominal : '', j.saldo, j.keterangan || ''
-    ]);
-    const rec = rekap.map((r, i) => [i + 1, r.nama, r.kelas || '-', r.saldo_awal, r.masuk, r.keluar, r.saldo]);
+    /* hanya baris yang masih tampil (ikut saringan kotak cari) */
+    const visM = indeksTerlihat('#m-tbl') || list.map((_, i) => i);
+    const rows = visM.map(i => {
+      const j = list[i];
+      return [
+        j.tanggal, j.no_bkm || j.no_bkk || '', j.arah === 'masuk' ? 'Masuk' : 'Keluar', j.nama || '',
+        j.akun || '', j.sumber_dana || '', j.jenis_transaksi || '',
+        j.arah === 'masuk' ? j.nominal : '', j.arah === 'keluar' ? j.nominal : '', j.saldo, j.keterangan || ''
+      ];
+    });
+    const visR = indeksTerlihat('#m-rtbl') || rekap.map((_, i) => i);
+    const rec = visR.map((i, n) => { const r = rekap[i]; return [n + 1, r.nama, r.kelas || '-', r.saldo_awal, r.masuk, r.keluar, r.saldo]; });
     downloadCsv(`mutasi-${cfg.sub}-${today()}.csv`, [
       ['LAPORAN MUTASI', cfg.akun.toUpperCase(), periodeTxt],
       ['Saldo Awal', data.saldo_awal, 'Total Masuk', data.total_masuk, 'Total Keluar', data.total_keluar, 'Saldo Akhir', data.saldo_akhir],
@@ -3336,7 +3420,6 @@ async function pageKaskusKeluar() {
   const qs = new URLSearchParams();
   if (f.dari) qs.set('dari', f.dari);
   if (f.sampai) qs.set('sampai', f.sampai);
-  if (f.q) qs.set('q', f.q);
 
   let d, set, akunP, kred;
   try {
@@ -3455,15 +3538,15 @@ async function pageKaskusKeluar() {
     </div>
 
     <div class="card">
-      <div class="card-head"><h3>📤 Riwayat Kas Keluar Dicatat UPJ (${riw.length})</h3>
+      <div class="card-head"><h3>📤 Riwayat Kas Keluar Dicatat UPJ <span id="kkj-judul">(${riw.length})</span></h3>
         <span class="muted">Keluar periode ${fmt(d.total_keluar || 0)} — hanya yang dicatat lewat halaman ini; hapus juga membatalkan transaksinya</span></div>
       <div class="table-wrap">
-        ${riw.length ? `<table>
+        ${riw.length ? `<table id="kkj-tbl">
           <thead><tr><th>Tanggal</th><th>No BKK</th><th>Sumber</th><th>Akun</th><th>Dibayarkan / Keterangan</th><th>Jenis</th><th class="num">Nominal</th><th class="actions"></th></tr></thead>
           <tbody>${riw.map(barisRiw).join('')}</tbody>
           <tfoot><tr style="background:var(--surface-2)">
-            <td colspan="6"><strong>Total ${riw.length} transaksi</strong></td>
-            <td class="num neg"><strong>${fmt(d.total_keluar || 0)}</strong></td><td class="actions"></td>
+            <td colspan="6"><strong id="kkj-ft-jml">Total ${riw.length} transaksi</strong></td>
+            <td class="num neg"><strong id="kkj-ft-total">${fmt(d.total_keluar || 0)}</strong></td><td class="actions"></td>
           </tr></tfoot>
         </table>` : `<div class="empty"><div class="empty-ico">📤</div><p>Belum ada kas keluar pada filter ini.</p></div>`}
       </div>
@@ -3601,8 +3684,18 @@ async function pageKaskusKeluar() {
     }
   };
 
-  /* --- filter --- */
-  pasangCari('kkj-q', () => STATE.kaskusKeluar, () => pageKaskusKeluar());
+  /* --- filter: menyaring baris riwayat di tempat tanpa render ulang --- */
+  pasangFilterTabel('kkj-q', {
+    ambil: () => STATE.kaskusKeluar,
+    tabel: '#kkj-tbl',
+    hitung: (vis) => {
+      let tot = 0;
+      vis.forEach(i => { const j = riw[i]; if (j) tot += Number(j.nominal) || 0; });
+      setTeks('kkj-judul', '(' + vis.length + ')');
+      setTeks('kkj-ft-jml', 'Total ' + vis.length + ' transaksi');
+      setTeks('kkj-ft-total', fmt(tot));
+    }
+  });
   const applyFilter = () => {
     STATE.kaskusKeluar = { dari: $('#kkj-dari').value, sampai: $('#kkj-sampai').value, q: $('#kkj-q').value.trim() };
     pageKaskusKeluar();
@@ -3617,8 +3710,8 @@ async function pageKaskusKeluar() {
       ['Akun', 'Masuk', 'Keluar', 'Saldo'], ...pot.map(p => [p.akun, p.masuk, p.keluar, p.saldo]),
       [], ['TOTAL', '', '', saldo],
       [], ['NO BKK', 'Tanggal', 'Sumber Dana', 'Akun', 'Dibayarkan', 'Jenis', 'Nominal', 'Keterangan'],
-      ...riw.map((j, i) => [i + 1, j.no_bkk || '', (j.tipe === 'setor-admin' ? 'Kas Admin' : (j.sumber_dana || '')), j.akun || '', j.dibayarkan || j.nama || '',
-        j.jenis_transaksi || '', j.nominal, j.keterangan || ''])
+      ...(indeksTerlihat('#kkj-tbl') || riw.map((_, i) => i)).map((i, n) => { const j = riw[i]; return [n + 1, j.no_bkk || '', (j.tipe === 'setor-admin' ? 'Kas Admin' : (j.sumber_dana || '')), j.akun || '', j.dibayarkan || j.nama || '',
+        j.jenis_transaksi || '', j.nominal, j.keterangan || '']; })
     ]);
   };
 
@@ -7311,7 +7404,8 @@ async function pageIuran() {
   const [jenis, rekap, tags] = await Promise.all([
     API.get('/api/jenis-tagihan'),
     API.get('/api/laporan/iuran'),
-    API.get('/api/tagihan?' + new URLSearchParams(Object.entries(f).filter(([, v]) => v)))
+    /* q TIDAK dikirim — pencarian menyaring baris di tempat (lihat pasangFilterTabel) */
+    API.get('/api/tagihan?' + new URLSearchParams(Object.entries(f).filter(([k, v]) => v && k !== 'q')))
   ]);
 
   const bulanIni = rekap.find(r => r.periode === thisMonth()) || { total: 0, terkumpul: 0, sisa: 0, lunas: 0, belum: 0, sebagian: 0, jumlah_tagihan: 0 };
@@ -7325,10 +7419,10 @@ async function pageIuran() {
     </div>
 
     <div class="grid grid-4">
-      <div class="stat iuran"><div class="stat-ico">🧾</div><div class="stat-label">Tagihan Bulan Ini</div><div class="stat-value">${fmt(bulanIni.total)}</div><div class="stat-sub">${bulanIni.jumlah_tagihan} tagihan • ${periodeLabel(thisMonth())}</div></div>
-      <div class="stat masuk"><div class="stat-ico">✅</div><div class="stat-label">Terkumpul</div><div class="stat-value">${fmt(bulanIni.terkumpul)}</div><div class="stat-sub">${persen}% dari total</div></div>
-      <div class="stat keluar"><div class="stat-ico">⏳</div><div class="stat-label">Belum Dibayar</div><div class="stat-value">${fmt(bulanIni.sisa)}</div><div class="stat-sub">${bulanIni.belum + bulanIni.sebagian} menunggu</div></div>
-      <div class="stat"><div class="stat-ico">📊</div><div class="stat-label">Lunas / Sebagian</div><div class="stat-value">${bulanIni.lunas} / ${bulanIni.sebagian}</div><div class="stat-sub">dari ${bulanIni.jumlah_tagihan} bulan ini</div></div>
+      <div class="stat iuran"><div class="stat-ico">🧾</div><div class="stat-label">Tagihan Bulan Ini</div><div class="stat-value" id="i-c1-v">${fmt(bulanIni.total)}</div><div class="stat-sub" id="i-c1-s">${bulanIni.jumlah_tagihan} tagihan • ${periodeLabel(thisMonth())}</div></div>
+      <div class="stat masuk"><div class="stat-ico">✅</div><div class="stat-label">Terkumpul</div><div class="stat-value" id="i-c2-v">${fmt(bulanIni.terkumpul)}</div><div class="stat-sub" id="i-c2-s">${persen}% dari total</div></div>
+      <div class="stat keluar"><div class="stat-ico">⏳</div><div class="stat-label">Belum Dibayar</div><div class="stat-value" id="i-c3-v">${fmt(bulanIni.sisa)}</div><div class="stat-sub" id="i-c3-s">${bulanIni.belum + bulanIni.sebagian} menunggu</div></div>
+      <div class="stat"><div class="stat-ico">📊</div><div class="stat-label">Lunas / Sebagian</div><div class="stat-value" id="i-c4-v">${bulanIni.lunas} / ${bulanIni.sebagian}</div><div class="stat-sub" id="i-c4-s">dari ${bulanIni.jumlah_tagihan} bulan ini</div></div>
     </div>
 
     <div class="card mt">
@@ -7375,9 +7469,9 @@ async function pageIuran() {
     </div>
 
     <div class="card">
-      <div class="card-head"><h3>Daftar Tagihan (${tags.length})</h3><span class="muted">Status: ${f.status}</span></div>
+      <div class="card-head"><h3>Daftar Tagihan <span id="i-judul">(${tags.length})</span></h3><span class="muted">Status: ${f.status}</span></div>
       <div class="table-wrap">
-        ${tags.length ? `<table>
+        ${tags.length ? `<table id="i-tbl">
           <thead><tr><th>Santri</th><th>Periode</th><th>Jenis</th><th class="num">Tagihan</th><th class="num">Dibayar</th><th class="num">Sisa</th><th>Status</th><th></th></tr></thead>
           <tbody>${tags.map(t => `
             <tr>
@@ -7396,7 +7490,42 @@ async function pageIuran() {
       </div>
     </div>`;
 
-  pasangCari('i-q', () => STATE.iuran, () => pageIuran(), 450);
+  /* --- filter: menyaring baris Daftar Tagihan di tempat tanpa render ulang ---
+     4 kartu atas ikut menyusut hanya bila daftar memang seperiode "bulan ini";
+     saat kotak cari dikosongkan angka kartu dikembalikan ke rekap bulanan server */
+  const kartuIkut = !f.periode || f.periode === thisMonth();
+  const lblPeriode = periodeLabel(thisMonth());
+  const tulisStat = (b, persen) => {
+    setTeks('i-c1-v', fmt(b.total));
+    setTeks('i-c1-s', b.jumlah_tagihan + ' tagihan • ' + lblPeriode);
+    setTeks('i-c2-v', fmt(b.terkumpul));
+    setTeks('i-c2-s', persen + '% dari total');
+    setTeks('i-c3-v', fmt(b.sisa));
+    setTeks('i-c3-s', (b.belum + b.sebagian) + ' menunggu');
+    setTeks('i-c4-v', b.lunas + ' / ' + b.sebagian);
+    setTeks('i-c4-s', 'dari ' + b.jumlah_tagihan + ' bulan ini');
+  };
+  pasangFilterTabel('i-q', {
+    ambil: () => STATE.iuran,
+    tabel: '#i-tbl',
+    hitung: (vis, q) => {
+      setTeks('i-judul', '(' + vis.length + ')');
+      if (!kartuIkut) return;
+      if (!q) { tulisStat(bulanIni, persen); return; }
+      const b = { total: 0, terkumpul: 0, sisa: 0, lunas: 0, belum: 0, sebagian: 0, jumlah_tagihan: 0 };
+      vis.forEach(i => {
+        const t = tags[i]; if (!t) return;
+        b.total += Number(t.nominal) || 0;
+        b.terkumpul += Number(t.total_bayar) || 0;
+        b.sisa += Number(t.sisa) || 0;
+        b.jumlah_tagihan++;
+        if (t.status === 'lunas') b.lunas++;
+        else if (t.status === 'sebagian') b.sebagian++;
+        else b.belum++;
+      });
+      tulisStat(b, b.total ? Math.round(b.terkumpul / b.total * 100) : 0);
+    }
+  });
   ['i-periode', 'i-status', 'i-jenis'].forEach(id => $('#' + id).onchange = () => {
     STATE.iuran = { periode: $('#i-periode').value, status: $('#i-status').value, jenis_id: $('#i-jenis').value, q: $('#i-q').value.trim() };
     pageIuran();
@@ -7673,10 +7802,9 @@ async function pageSantri() {
   const [list, custom] = await Promise.all([API.get('/api/santri'), API.get('/api/kolom-custom')]);
   STATE.santriCustom = custom;
   const kelasUnik = [...new Set(list.map(s => s.kelas))].sort((a, b) => a.localeCompare(b));
-  const q = f.q.toLowerCase();
+  /* q TIDAK dipakai menyaring di sini — pencarian menyaring baris di tempat (pasangFilterTabel) */
   const rows = list.filter(s => {
     if (f.kelas !== 'semua' && s.kelas !== f.kelas) return false;
-    if (q && !(String(s.nama).toLowerCase().includes(q) || String(s.no_wa).includes(q) || String(s.nis).toLowerCase().includes(q))) return false;
     return true;
   });
   const totalTagihan = rows.reduce((a, s) => a + (Number(s.total_tagihan) || 0), 0);
@@ -7701,21 +7829,27 @@ async function pageSantri() {
     return `<td${st}>${c.key === 'nama' ? `<strong>${esc(s[c.key])}</strong>` : esc(s[c.key] ?? '')}</td>`;
   };
   const sumCols = cols.filter(c => isNumSantri(c) && c.key !== 'no');
-  const foot = sumCols.length ? `<tfoot><tr>${cols.map(c => {
-    if (c.key === '_aksi') return '<td></td>';
-    if (c.key === 'nama') return '<td><strong>Total</strong></td>';
-    if (c.key === 'no') return '<td class="num sticky-col"></td>';
-    if (!isNumSantri(c) && c.t !== 'rupiah') return '<td></td>';
-    const sum = c.key === 'total_tagihan' ? totalTagihan : rows.reduce((a, s) => a + nilaiSantri(s, c.key), 0);
-    return `<td class="num"><strong>${fmt(sum)}</strong></td>`;
-  }).join('')}</tr></tfoot>` : '';
+  /* footer total dari baris yang ditampilkan — dipakai ulang saat kotak cari menyaring */
+  const footHtml = (rs) => {
+    if (!sumCols.length) return '';
+    const totTag = rs.reduce((a, s) => a + (Number(s.total_tagihan) || 0), 0);
+    return `<tfoot><tr>${cols.map(c => {
+      if (c.key === '_aksi') return '<td></td>';
+      if (c.key === 'nama') return '<td><strong>Total</strong></td>';
+      if (c.key === 'no') return '<td class="num sticky-col"></td>';
+      if (!isNumSantri(c) && c.t !== 'rupiah') return '<td></td>';
+      const sum = c.key === 'total_tagihan' ? totTag : rs.reduce((a, s) => a + nilaiSantri(s, c.key), 0);
+      return `<td class="num"><strong>${fmt(sum)}</strong></td>`;
+    }).join('')}</tr></tfoot>`;
+  };
+  const foot = footHtml(rows);
 
   cariSebelum('s-q');
   $('#content').innerHTML = `
     <div class="grid grid-4">
-      <div class="stat"><div class="stat-ico">👨‍🎓</div><div class="stat-label">Total Santri</div><div class="stat-value">${rows.length}</div><div class="stat-sub">dari ${list.length} terdaftar</div></div>
-      <div class="stat saldo"><div class="stat-ico">🧾</div><div class="stat-label">Total Tagihan</div><div class="stat-value" style="font-size:18px">${fmt(totalTagihan)}</div><div class="stat-sub">kolom tagihan + Tagihan Lain (saldo minus)</div></div>
-      <div class="stat keluar"><div class="stat-ico">⚠️</div><div class="stat-label">Total Tunggakan</div><div class="stat-value" style="font-size:18px">${fmt(totalTunggakan)}</div><div class="stat-sub">SPP · Infaq · Laundry · Daftar Ulang</div></div>
+      <div class="stat"><div class="stat-ico">👨‍🎓</div><div class="stat-label">Total Santri</div><div class="stat-value" id="s-jml">${rows.length}</div><div class="stat-sub">dari ${list.length} terdaftar</div></div>
+      <div class="stat saldo"><div class="stat-ico">🧾</div><div class="stat-label">Total Tagihan</div><div class="stat-value" id="s-tagihan" style="font-size:18px">${fmt(totalTagihan)}</div><div class="stat-sub">kolom tagihan + Tagihan Lain (saldo minus)</div></div>
+      <div class="stat keluar"><div class="stat-ico">⚠️</div><div class="stat-label">Total Tunggakan</div><div class="stat-value" id="s-tunggakan" style="font-size:18px">${fmt(totalTunggakan)}</div><div class="stat-sub">SPP · Infaq · Laundry · Daftar Ulang</div></div>
       <div class="stat iuran"><div class="stat-ico">➕</div><div class="stat-label">Kolom Custom</div><div class="stat-value">${custom.length}</div><div class="stat-sub">kolom tambahan buatan sendiri</div></div>
     </div>
 
@@ -7739,9 +7873,9 @@ async function pageSantri() {
     </div>
 
     <div class="card">
-      <div class="card-head"><h3>Daftar Santri (${rows.length})</h3><span class="muted">Klik Edit untuk ubah tagihan per santri</span></div>
+      <div class="card-head"><h3>Daftar Santri <span id="s-judul">(${rows.length})</span></h3><span class="muted">Klik Edit untuk ubah tagihan per santri</span></div>
       <div class="table-wrap">
-        ${rows.length ? `<table class="tbl-santri">
+        ${rows.length ? `<table class="tbl-santri" id="s-tbl">
           <thead><tr>${th}</tr></thead>
           <tbody>${rows.map(s => `<tr>${cols.map(c => td(s, c)).join('')}</tr>`).join('')}</tbody>
           ${foot}
@@ -7749,7 +7883,29 @@ async function pageSantri() {
       </div>
     </div>`;
 
-  pasangCari('s-q', () => STATE.santri, () => pageSantri());
+  /* --- filter: menyaring baris di tempat tanpa render ulang — kartu Total
+     Santri / Tagihan / Tunggakan, judul & footer total ikut menyusut --- */
+  pasangFilterTabel('s-q', {
+    ambil: () => STATE.santri,
+    tabel: '#s-tbl',
+    hitung: (vis) => {
+      let totTag = 0, totTung = 0;
+      const visRows = [];
+      vis.forEach(i => {
+        const s = rows[i]; if (!s) return;
+        visRows.push(s);
+        totTag += Number(s.total_tagihan) || 0;
+        totTung += nilaiSantri(s, 'tunggakan_spp') + nilaiSantri(s, 'tunggakan_infaq')
+                 + nilaiSantri(s, 'tunggakan_laundry') + nilaiSantri(s, 'tunggakan_daftar_ulang');
+      });
+      setTeks('s-judul', '(' + vis.length + ')');
+      setTeks('s-jml', String(vis.length));
+      setTeks('s-tagihan', fmt(totTag));
+      setTeks('s-tunggakan', fmt(totTung));
+      const tbl = $('#s-tbl');
+      if (tbl && tbl.tFoot) tbl.tFoot.innerHTML = footHtml(visRows);
+    }
+  });
   $('#s-kelas').onchange = () => { STATE.santri.kelas = $('#s-kelas').value; pageSantri(); };
   $('#s-reset').onclick = () => { STATE.santri = { q: '', kelas: 'semua', grup: STATE.santri.grup }; pageSantri(); };
   $$('.tab[data-grup]').forEach(b => b.onclick = () => { STATE.santri.grup = b.dataset.grup; pageSantri(); });
@@ -7764,7 +7920,7 @@ async function pageSantri() {
   $('#s-import').onclick = () => importSantri(custom);
   $('#s-kolom').onclick = () => kelolaKolom(custom);
   $('#s-tpl').onclick = () => unduhTemplateSantri(custom);
-  $('#s-csv').onclick = () => exportSantriCsv(rows, custom);
+  $('#s-csv').onclick = () => exportSantriCsv((indeksTerlihat('#s-tbl') || rows.map((_, i) => i)).map(i => rows[i]), custom);
 }
 
 function formSantri(s, custom) {
@@ -8004,10 +8160,9 @@ async function pageRekap() {
   const adaSisa    = (id) => tags.some(t => t.santri_id === id && Number(t.sisa) > 0);
 
   const kelasUnik = [...new Set(santri.map(s => s.kelas))].sort((a, b) => String(a).localeCompare(String(b)));
-  const q = f.q.toLowerCase();
+  /* q TIDAK dipakai menyaring di sini — pencarian menyaring baris di tempat (pasangFilterTabel) */
   const rows = santri.filter(s => {
     if (f.kelas !== 'semua' && s.kelas !== f.kelas) return false;
-    if (q && !(String(s.nama).toLowerCase().includes(q) || String(s.nis || '').toLowerCase().includes(q))) return false;
     const byr = adaTagihan(s.id), ssa = adaSisa(s.id);
     if (f.status === 'belum' && !ssa) return false;
     if (f.status === 'lunas' && !(byr && !ssa)) return false;
@@ -8049,17 +8204,20 @@ async function pageRekap() {
     </tr>`;
   }).join('');
 
-  const tfoot = `<tfoot><tr>
+  /* footer total — parameterikannya supaya bisa ditulis ulang oleh filter cari
+     (tfootHtml(colTot, totBayar, totSisa) = nilai seperti saat render) */
+  const tfootHtml = (ct, tb, ts) => `<tfoot><tr>
     <td class="sticky-col"></td>
     <td class="sticky-col2"><strong>Total</strong></td>
     <td></td>
     ${showCols.map(j => {
-      const c = colTot[j.id] || { bayar: 0, sisa: 0 };
+      const c = ct[j.id] || { bayar: 0, sisa: 0 };
       return `<td class="num"><strong>${fmt(c.bayar)}</strong>${c.sisa > 0 ? `<br><small class="rc-belum">${fmt(c.sisa)}</small>` : ''}</td>`;
     }).join('')}
-    <td class="num"><strong>${fmt(totBayar)}</strong></td>
-    <td class="num rc-belum"><strong>${fmt(totSisa)}</strong></td>
+    <td class="num"><strong>${fmt(tb)}</strong></td>
+    <td class="num rc-belum"><strong>${fmt(ts)}</strong></td>
   </tr></tfoot>`;
+  const tfoot = tfootHtml(colTot, totBayar, totSisa);
 
   const bulanOpts = [...new Set(bulan.map(b => b.periode))].sort().reverse();
   if (f.periode && f.periode !== 'kumulatif' && f.periode !== 'semua' && !bulanOpts.includes(f.periode)) bulanOpts.unshift(f.periode);
@@ -8067,10 +8225,10 @@ async function pageRekap() {
   cariSebelum('r-q');
   $('#content').innerHTML = `
     <div class="grid grid-4">
-      <div class="stat iuran"><div class="stat-ico">🧾</div><div class="stat-label">Total Tagihan</div><div class="stat-value">${fmt(totTagihan)}</div><div class="stat-sub">${tags.length} tagihan • ${scopeLabel}</div></div>
-      <div class="stat masuk"><div class="stat-ico">✅</div><div class="stat-label">Terbayar</div><div class="stat-value">${fmt(totBayar)}</div><div class="stat-sub">${persen}% dari total tagihan</div></div>
-      <div class="stat keluar"><div class="stat-ico">⏳</div><div class="stat-label">Belum Dibayar</div><div class="stat-value">${fmt(totSisa)}</div><div class="stat-sub">${belumTagihan} tagihan • ${belumSantri} santri ditampilkan</div></div>
-      <div class="stat"><div class="stat-ico">👥</div><div class="stat-label">Santri Ditampilkan</div><div class="stat-value">${rows.length}</div><div class="stat-sub">dari ${santri.length} terdaftar</div></div>
+      <div class="stat iuran"><div class="stat-ico">🧾</div><div class="stat-label">Total Tagihan</div><div class="stat-value" id="r-c1-v">${fmt(totTagihan)}</div><div class="stat-sub" id="r-c1-s">${tags.length} tagihan • ${scopeLabel}</div></div>
+      <div class="stat masuk"><div class="stat-ico">✅</div><div class="stat-label">Terbayar</div><div class="stat-value" id="r-c2-v">${fmt(totBayar)}</div><div class="stat-sub" id="r-c2-s">${persen}% dari total tagihan</div></div>
+      <div class="stat keluar"><div class="stat-ico">⏳</div><div class="stat-label">Belum Dibayar</div><div class="stat-value" id="r-c3-v">${fmt(totSisa)}</div><div class="stat-sub" id="r-c3-s">${belumTagihan} tagihan • ${belumSantri} santri ditampilkan</div></div>
+      <div class="stat"><div class="stat-ico">👥</div><div class="stat-label">Santri Ditampilkan</div><div class="stat-value" id="r-c4-v">${rows.length}</div><div class="stat-sub">dari ${santri.length} terdaftar</div></div>
     </div>
 
     <div class="card card-pad mt rc-info">
@@ -8102,9 +8260,9 @@ async function pageRekap() {
     </div>
 
     <div class="card">
-      <div class="card-head"><h3>Rekap Pembayaran per Santri (${rows.length})</h3><span class="muted">${scopeLabel} • geser ke samping untuk semua jenis iuran</span></div>
+      <div class="card-head"><h3>Rekap Pembayaran per Santri <span id="r-judul">(${rows.length})</span></h3><span class="muted">${scopeLabel} • geser ke samping untuk semua jenis iuran</span></div>
       <div class="table-wrap">
-        ${rows.length ? `<table class="tbl-santri">
+        ${rows.length ? `<table class="tbl-santri" id="r-tbl">
           <thead><tr>${thHtml}</tr></thead>
           <tbody>${tbody}</tbody>
           ${tfoot}
@@ -8112,7 +8270,56 @@ async function pageRekap() {
       </div>
     </div>`;
 
-  pasangCari('r-q', () => STATE.rekap, () => pageRekap());
+  /* --- filter: menyaring baris di tempat tanpa render ulang — kartu Total
+     Tagihan / Terbayar / Belum Dibayar / Santri Ditampilkan, judul & footer
+     ikut menyusut; saat kotak dikosongkan angka dikembalikan persis ke nilai
+     render (seluruh tagihan periode, termasuk santri yg tersaring kelas/status) */
+  pasangFilterTabel('r-q', {
+    ambil: () => STATE.rekap,
+    tabel: '#r-tbl',
+    nomor: true,
+    hitung: (vis, q) => {
+      const tbl = $('#r-tbl');
+      if (!q) {
+        setTeks('r-c1-v', fmt(totTagihan));
+        setTeks('r-c1-s', tags.length + ' tagihan • ' + scopeLabel);
+        setTeks('r-c2-v', fmt(totBayar));
+        setTeks('r-c2-s', persen + '% dari total tagihan');
+        setTeks('r-c3-v', fmt(totSisa));
+        setTeks('r-c3-s', belumTagihan + ' tagihan • ' + belumSantri + ' santri ditampilkan');
+        setTeks('r-c4-v', String(rows.length));
+        setTeks('r-judul', '(' + rows.length + ')');
+        if (tbl && tbl.tFoot) tbl.tFoot.innerHTML = tfootHtml(colTot, totBayar, totSisa);
+        return;
+      }
+      const idSet = new Set(vis.map(i => rows[i] && rows[i].id));
+      const tg = tags.filter(t => idSet.has(t.santri_id));
+      let aTag = 0, aBayar = 0, aSisa = 0;
+      const aCol = {};
+      tg.forEach(t => {
+        const bayar  = Number(t.total_bayar) || 0;
+        const sisa   = Number(t.sisa) || 0;
+        const tampil = tampilSisa(t);
+        aTag  += Number(t.nominal) || 0;
+        aBayar += bayar;
+        aSisa  += sisa;
+        if (!aCol[t.jenis_id]) aCol[t.jenis_id] = { bayar: 0, sisa: 0 };
+        aCol[t.jenis_id].bayar += bayar;
+        aCol[t.jenis_id].sisa  += tampil;
+      });
+      const aBelumTag = tg.filter(t => Number(t.sisa) > 0).length;
+      const aBelumSantri = vis.filter(i => { const s = rows[i]; return !!s && adaSisa(s.id); }).length;
+      setTeks('r-c1-v', fmt(aTag));
+      setTeks('r-c1-s', tg.length + ' tagihan • ' + scopeLabel);
+      setTeks('r-c2-v', fmt(aBayar));
+      setTeks('r-c2-s', (aTag ? Math.round(aBayar / aTag * 100) : 0) + '% dari total tagihan');
+      setTeks('r-c3-v', fmt(aSisa));
+      setTeks('r-c3-s', aBelumTag + ' tagihan • ' + aBelumSantri + ' santri ditampilkan');
+      setTeks('r-c4-v', String(vis.length));
+      setTeks('r-judul', '(' + vis.length + ')');
+      if (tbl && tbl.tFoot) tbl.tFoot.innerHTML = tfootHtml(aCol, aBayar, aSisa);
+    }
+  });
   ['r-periode', 'r-kelas', 'r-status'].forEach(id => $('#' + id).onchange = () => {
     STATE.rekap = { periode: $('#r-periode').value, kelas: $('#r-kelas').value, status: $('#r-status').value, q: $('#r-q').value.trim() };
     pageRekap();
@@ -8121,14 +8328,16 @@ async function pageRekap() {
   $('#r-csv').onclick = () => {
     const head = ['No', 'Nama', 'Kelas'].concat(showCols.map(j => j.nama)).concat(['Terbayar', 'Sisa']);
     const lines = [head.join(';')];
-    rows.forEach((s, i) => {
+    /* hanya santri yang barisnya masih tampil (ikut saringan kotak cari) */
+    (indeksTerlihat('#r-tbl') || rows.map((_, i) => i)).forEach((idx, n) => {
+      const s = rows[idx];
       const rt = rowMap[s.id] || { bayar: 0, sisa: 0 };
       const cells = showCols.map(j => {
         const c = agg[s.id + '|' + j.id];
         if (!c) return '';
         return c.sisa <= 0 ? c.bayar : (c.bayar <= 0 ? 'BELUM ' + c.sisa : c.bayar + ' (sisa ' + c.sisa + ')');
       });
-      lines.push([i + 1, `"${String(s.nama).replace(/"/g, '""')}"`, s.kelas].concat(cells).concat([rt.bayar, rt.sisa]).join(';'));
+      lines.push([n + 1, `"${String(s.nama).replace(/"/g, '""')}"`, s.kelas].concat(cells).concat([rt.bayar, rt.sisa]).join(';'));
     });
     const blob = new Blob(['\uFEFF' + lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
     const a = document.createElement('a');
@@ -10498,8 +10707,9 @@ async function isiPratinjauKwitansi(it, set, buatCanvas, boxSel) {
 
 async function pageKwitansi() {
   const f = STATE.kwitansi = Object.assign({ q: '', dari: '', sampai: '', pilih: '', lihat: false }, STATE.kwitansi);
-  const qs = new URLSearchParams({ limit: '300' });
-  if (f.q) qs.set('q', f.q);
+  /* daftar dimuat penuh (q tidak dikirim) supaya pencarian bisa menyaring baris di tempat;
+     limit dinaikkan agar rentang hasil pencarian tidak terputus */
+  const qs = new URLSearchParams({ limit: '5000' });
   if (f.dari) qs.set('dari', f.dari);
   if (f.sampai) qs.set('sampai', f.sampai);
 
@@ -10524,9 +10734,9 @@ async function pageKwitansi() {
 
     <div class="grid kw-grid">
       <div class="card no-print">
-        <div class="card-head"><h3>📒 Daftar Penerimaan / BKM (${list.length})</h3><span class="muted">Klik baris utk pilih kwitansi</span></div>
+        <div class="card-head"><h3>📒 Daftar Penerimaan / BKM <span id="k-judul">(${list.length})</span></h3><span class="muted">Klik baris utk pilih kwitansi</span></div>
         <div class="table-wrap kw-list">
-          ${list.length ? `<table>
+          ${list.length ? `<table id="k-tbl">
             <thead><tr><th>Tanggal</th><th>No BKM</th><th>Nama</th><th>No WA Wali</th><th>Untuk</th><th class="num">Nominal</th></tr></thead>
             <tbody>${list.map(x => `<tr class="kw-row ${it && x.no_bkm === it.no_bkm ? 'on' : ''}" data-kw="${esc(x.no_bkm)}">
               <td class="nowrap">${tglLabel(x.tanggal)}</td>
@@ -10565,7 +10775,13 @@ async function pageKwitansi() {
     </div>`;
 
   /* --- filter --- */
-  pasangCari('k-q', () => STATE.kwitansi, () => pageKwitansi());
+  /* --- filter: menyaring baris daftar BKM di tempat (pratinjau tidak ikut
+     berpindah — klik baris untuk memilih kwitansi lain) --- */
+  pasangFilterTabel('k-q', {
+    ambil: () => STATE.kwitansi,
+    tabel: '#k-tbl',
+    hitung: (vis) => setTeks('k-judul', '(' + vis.length + ')')
+  });
   ['k-dari', 'k-sampai'].forEach(id => $('#' + id).onchange = () => { f.dari = $('#k-dari').value; f.sampai = $('#k-sampai').value; pageKwitansi(); });
   $('#k-reset').onclick = () => { STATE.kwitansi = { pilih: f.pilih }; pageKwitansi(); };
   $('#k-refresh').onclick = () => pageKwitansi();
@@ -12408,13 +12624,12 @@ async function pageKepulangan() {
   const f = Object.assign({ q: '', status: 'semua' }, STATE.kepulangan);
   STATE.kepulangan = f;
   const d = await API.get('/api/kepulangan');
-  const q = f.q.toLowerCase();
+  /* q TIDAK dipakai menyaring di sini — pencarian menyaring baris di tempat (pasangFilterTabel) */
   const list = (d.list || []).filter(r => {
     if (f.status === 'lunas' && !r.lunas) return false;
     if (f.status === 'siap' && !(r.siap && !r.lunas)) return false;
     if (f.status === 'belum' && r.siap) return false;
     if (f.status === 'terkunci' && !r.terkunci) return false;
-    if (q && !((r.santri.nama || '').toLowerCase().includes(q) || String(r.santri.nis || '').toLowerCase().includes(q))) return false;
     return true;
   });
   const chips = [['semua', 'Semua'], ['lunas', 'Lunas'], ['siap', 'Rencana/Kesanggupan'], ['belum', 'Belum Lengkap'], ['terkunci', 'Terkunci']]
@@ -12441,7 +12656,7 @@ async function pageKepulangan() {
   $('#content').innerHTML = `
     <div class="card">
       <div class="card-head"><div><h3>🎫 Kartu Kepulangan</h3>
-        <span class="muted">Tanggal kepulangan: <strong>${d.tanggal_kepulangan ? tglPanjang(d.tanggal_kepulangan) : 'belum diatur'}</strong> · ${d.jumlah} santri · ${list.length} ditampilkan</span></div>
+        <span class="muted">Tanggal kepulangan: <strong>${d.tanggal_kepulangan ? tglPanjang(d.tanggal_kepulangan) : 'belum diatur'}</strong> · ${d.jumlah} santri · <span id="kk-judul">${list.length} ditampilkan</span></span></div>
         <a class="btn btn-sm" href="#/pengaturan">⚙ Pengaturan</a></div>
       <div class="card-pad">
         <div class="flex" style="gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px">
@@ -12449,7 +12664,7 @@ async function pageKepulangan() {
           <div class="wali-chips">${chips}</div>
         </div>
         <div class="table-wrap">
-          ${list.length ? `<table>
+          ${list.length ? `<table id="kk-tbl">
             <thead><tr><th class="num">No</th><th>NIS</th><th>Santri</th><th class="num">Sisa Tagihan</th><th>Status</th><th>Rencana / Kesanggupan</th><th></th></tr></thead>
             <tbody>${rows}</tbody></table>`
           : `<div class="empty"><div class="empty-ico">🎫</div><p>Tidak ada santri pada filter ini.</p></div>`}
@@ -12457,7 +12672,13 @@ async function pageKepulangan() {
       </div>
     </div>`;
 
-  pasangCari('kk-q', () => STATE.kepulangan, () => pageKepulangan(), 450);
+  /* --- filter: menyaring baris di tempat tanpa render ulang --- */
+  pasangFilterTabel('kk-q', {
+    ambil: () => STATE.kepulangan,
+    tabel: '#kk-tbl',
+    nomor: true,
+    hitung: (vis) => setTeks('kk-judul', vis.length + ' ditampilkan')
+  });
   $$('[data-status]', $('#content')).forEach(b => b.onclick = () => { STATE.kepulangan.status = b.dataset.status; pageKepulangan(); });
   $$('[data-kk]', $('#content')).forEach(b => b.onclick = () => kkBukaAdmin(b.dataset.kk));
 }

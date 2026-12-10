@@ -6059,7 +6059,8 @@ if ($p === 'kwitansi') {
         $q     = isset($_GET['q']) ? trim((string)$_GET['q']) : '';
         $dari  = isset($_GET['dari']) ? (string)$_GET['dari'] : '';
         $sampai= isset($_GET['sampai']) ? (string)$_GET['sampai'] : '';
-        $limit = min(500, max(1, (int)(isset($_GET['limit']) ? $_GET['limit'] : 300)));
+        /* limit tinggi (5000) — daftar dimuat penuh utk disaring di tempat oleh kotak cari */
+        $limit = min(5000, max(1, (int)(isset($_GET['limit']) ? $_GET['limit'] : 300)));
         $santriById = [];
         foreach ($db['santri'] as $s) { $santriById[(string)$s['id']] = $s; }
         $santriByNama = [];
