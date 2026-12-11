@@ -82,19 +82,47 @@ let timerMulai = null;    // jadwal start() ulang — dicegah menumpuk bila 'clo
    (retry receipt) dan Baileys memanggil getMessage(key) utk mengambil isi pesan
    aslinya. Tanpa penyimpanan ini retry gagal -> penerima terjebak
    "Menunggu pesan ini. Tindakan ini mungkin membutuhkan waktu beberapa saat."
-   selamanya (penyebab resmi sesuai FAQ Baileys). Disimpan di memori & dibatasi
-   supaya hemat; id baris antre_wa ikut dicatat utk deteksi pengiriman gagal. */
-const pesanTerkirim = new Map();   // id pesan WA -> isi pesan (WAMessage.message)
-const antrePesan   = new Map();    // id pesan WA -> id baris antre_wa
+   selamanya (penyebab resmi sesuai FAQ Baileys). Disimpan di memori DAN ke
+   bot/pesan-terkirim.json (di luar sesi/ supaya ikut bertahan saat logout) —
+   memori saja tak cukup: restart proses di antara kirim & retry membuat
+   getMessage kosong selamanya. id baris antre_wa ikut dicatat utk deteksi
+   pengiriman gagal & kirim ulang otomatis. */
+const { muatPesan, tulisPesan } = require('./pesan-tersimpan');
+const FILE_PESAN = path.join(__dirname, 'pesan-terkirim.json');
+const pesanTerkirim = muatPesan(FILE_PESAN);   // id pesan WA -> { isi, kirim, itemId, waktu }
+const antrePesan   = new Map();               // id pesan WA -> id baris antre_wa (penanda sampai-ke-penerima)
+const sudahUlang   = new Set();               // kunci (id baris / id pesan) yang sudah dijadwalkan kirim ulang — anti dobel
+const timerUlang   = new Map();               // id pesan -> timer kirim ulang otomatis (dibatalkan bila DELIVERY_ACK tiba dulu)
 const MAKS_PESAN   = 2000;
-function simpanPesanTerkirim(key, isi, itemId) {
+let timerTulisPesan = null;
+if (pesanTerkirim.size) {
+  console.log('[pesan] ' + pesanTerkirim.size + ' pesan terkirim dimuat dari disk utk retry WhatsApp');
+}
+function tulisPesanSekarang() {
+  if (timerTulisPesan) { clearTimeout(timerTulisPesan); timerTulisPesan = null; }
+  try { tulisPesan(FILE_PESAN, pesanTerkirim); }
+  catch (e) { console.error('[pesan] gagal menulis berkas: ' + e.message); }
+}
+function jadwalTulisPesan() {
+  if (timerTulisPesan) return;
+  timerTulisPesan = setTimeout(tulisPesanSekarang, 3000);
+}
+function simpanPesanTerkirim(key, isi, itemId, kirim) {
   if (!key || !key.id || !isi) return;
-  pesanTerkirim.set(key.id, isi);
+  const lama = pesanTerkirim.get(key.id);
+  const idBaris = itemId || (lama && lama.itemId) || 0;
+  pesanTerkirim.set(key.id, {
+    isi,
+    kirim: kirim || (lama && lama.kirim) || null,   // { jid, teks, gambarUrl } — tanpa buffer, aman utk disk
+    itemId: idBaris,
+    waktu: Date.now()
+  });
   while (pesanTerkirim.size > MAKS_PESAN) pesanTerkirim.delete(pesanTerkirim.keys().next().value);
-  if (itemId) {
-    antrePesan.set(key.id, itemId);
+  if (idBaris) {
+    antrePesan.set(key.id, idBaris);
     while (antrePesan.size > MAKS_PESAN) antrePesan.delete(antrePesan.keys().next().value);
   }
+  jadwalTulisPesan();
 }
 
 /* key utk server status (X-WA-Key) — kosong = server status terbuka */
@@ -167,19 +195,23 @@ function mulaiAntre() {
       }
       try {
         const jid = normHp(it.no_hp) + '@s.whatsapp.net';
-        let pesan = { text: String(it.pesan || '') };
+        const teks = String(it.pesan || '');
+        let pesan = { text: teks };
+        let gambarUrl = '';
         if (it.gambar_url) {
           const imgUrl = new URL(it.gambar_url, API).href;
           const g = await fetch(imgUrl);
           if (g.ok) {
             const buf = Buffer.from(await g.arrayBuffer());
-            if (buf.length > 100) pesan = { image: buf, caption: String(it.pesan || '') };
+            if (buf.length > 100) { pesan = { image: buf, caption: teks }; gambarUrl = it.gambar_url; }
           }
         }
         const res = await sockAktif.sendMessage(jid, pesan);
         /* simpan isi pesan SEBELUM menandai selesai — dipakai getMessage() saat
-           WhatsApp minta retry; id baris antre dicatat utk deteksi gagal ack */
-        simpanPesanTerkirim(res && res.key, res && res.message, it.id);
+           WhatsApp minta retry; id baris antre dicatat utk deteksi gagal ack.
+           Payload kirim (jid/teks/URL gambar) ikut disimpan utk kirim ulang
+           otomatis saat ack ERROR — buffer gambar tidak ikut (hemat berkas). */
+        simpanPesanTerkirim(res && res.key, res && res.message, it.id, { jid, teks, gambarUrl: gambarUrl || null });
         await api({ p: 'kwitansi' }, { act: 'selesai', token, id: it.id });
         console.log('[kirim] ' + it.no_hp + ' (' + (it.tipe || 'kwitansi') + ' ' + (it.ref || it.no_bkm || '-') + ')');
       } catch (e) {
@@ -198,6 +230,53 @@ function mulaiAntre() {
       }
     }
   }, 5000);
+}
+
+/* ---------- kirim ulang otomatis saat WhatsApp menandai pesan gagal ----------
+   Ack ERROR berarti penerima tidak bisa menampilkan pesan (gagal dekripsi).
+   Retry Baileys (getMessage) biasanya memperbaikinya dalam hitungan detik —
+   karenanya pengulangan ditunda 15 dtk dan dibatalkan begitu DELIVERY_ACK tiba.
+   Bila retry tak pernah datang (mis. penyimpanan memori hilang karena restart),
+   pesan dikirim ulang sebagai pesan BARU supaya penerima tetap mendapat isinya.
+   Tautan URL gambar diambil ulang dari API (payload asli tak menyimpan buffer). */
+async function kirimUlangOtomatis(idLama, rec, itemId) {
+  const kirim = rec && rec.kirim;
+  if (!kirim || !kirim.jid) return;
+  let payload = { text: String(kirim.teks || '') };
+  if (kirim.gambarUrl) {
+    try {
+      const g = await fetch(new URL(kirim.gambarUrl, API).href);
+      if (g.ok) {
+        const buf = Buffer.from(await g.arrayBuffer());
+        if (buf.length > 100) payload = { image: buf, caption: String(kirim.teks || '') };
+      }
+    } catch (e) { /* gagal ambil gambar — kirim teksnya saja, sama dgn perilaku kirim awal */ }
+  }
+  for (let coba = 1; coba <= 3; coba++) {
+    if (!siapKirim()) {
+      if (coba < 3) { await new Promise(r => setTimeout(r, 15000)); continue; }
+      break;
+    }
+    try {
+      const res = await sockAktif.sendMessage(kirim.jid, payload);
+      simpanPesanTerkirim(res && res.key, res && res.message, itemId, kirim);
+      antrePesan.delete(idLama);
+      console.log('[ulang] pesan ' + idLama + ' -> ' + kirim.jid + ' dikirim ulang otomatis');
+      return;
+    } catch (e) {
+      if (koneksiSementara(e) && coba < 3) {
+        await new Promise(r => setTimeout(r, 15000));
+        continue;
+      }
+      console.error('[ulang] pesan ' + idLama + ' gagal dikirim ulang: ' + e.message);
+      break;
+    }
+  }
+  antrePesan.delete(idLama);
+  if (itemId && token) {
+    api({ p: 'kwitansi' }, { act: 'gagal', token, id: itemId, pesan: 'Kirim ulang otomatis gagal — kirim ulang dari Riwayat Kirim' })
+      .catch(() => {});
+  }
 }
 
 /* ---------- pairing code: aplikasi minta nomor -> bot minta kode resmi ke WhatsApp ---------- */
@@ -258,8 +337,10 @@ async function start() {
     printQRInTerminal: false,
     browser: ['Keuangan Pondok', 'Chrome', '1.0.0'],
     /* WA meminta ulang isi pesan bila penerima gagal mendekrpsi — tanpa ini
-       pesan permanen "Menunggu pesan ini…" di penerima (dokumentasi Baileys) */
-    getMessage: async (key) => (key && key.id ? (pesanTerkirim.get(key.id) || undefined) : undefined)
+       pesan permanen "Menunggu pesan ini…" di penerima (dokumentasi Baileys).
+       Ambil dari record (isi) — tersimpan di memori & bot/pesan-terkirim.json,
+       jadi retry tetap terjawab walau proses pernah restart. */
+    getMessage: async (key) => (key && key.id ? ((pesanTerkirim.get(key.id) || {}).isi || undefined) : undefined)
   });
 
   /* socket terbaru yang dipakai antrean kirim & poll kode pairing */
@@ -269,26 +350,70 @@ async function start() {
   sock.ev.on('creds.update', saveCreds);
   mulaiPollKode();
 
-  /* status pengiriman dari WhatsApp: pesan berstatus ERROR tidak sampai ke
-     penerima (sendMessage tetap sukses) — tandai baris antrean 'gagal' supaya
-     muncul di Riwayat Kirim & bisa dikirim ulang, bukan diam-diam 'terkirim'.
-     Jeda 1,2 dtk supaya baris sudah sempat jadi 'terkirim' lebih dulu. */
+  /* status pengiriman dari WhatsApp:
+     - DELIVERY_ACK/READ/PLAYED -> pesan sampai: hapus penanda & batalkan
+       jadwal kirim ulang (mencegah duplikat bila retry Baileys sudah berhasil);
+     - ERROR -> penerima tidak bisa menampilkan pesan. Beri jeda 15 dtk supaya
+       retry Baileys (getMessage) sempat menjawab lebih dulu; kalau tak ada
+       DELIVERY_ACK sampai jeda habis, kirim ulang sebagai pesan baru. Bila tak
+       ada payload (entri lama / sudah pernah diulang) — perilaku lama: tandai
+       baris antrean 'gagal' setelah 1,2 dtk (baris sudah sempat 'terkirim'). */
   sock.ev.on('messages.update', (updates) => {
     if (sock !== sockAktif) return;
     for (const u of (updates || [])) {
       const k = u && u.key;
       const st = u && u.update ? u.update.status : undefined;
       if (!k || !k.fromMe || !k.id || st === undefined || st === null) continue;
-      if (st >= WAMessageStatus.DELIVERY_ACK) { antrePesan.delete(k.id); continue; }
+      if (st >= WAMessageStatus.DELIVERY_ACK) {
+        antrePesan.delete(k.id);
+        const t = timerUlang.get(k.id);
+        if (t) { clearTimeout(t); timerUlang.delete(k.id); }
+        continue;
+      }
       if (st !== WAMessageStatus.ERROR) continue;
-      const itemId = antrePesan.get(k.id);
+      const rec = pesanTerkirim.get(k.id);
+      const itemId = antrePesan.get(k.id) || (rec && rec.itemId) || 0;
       antrePesan.delete(k.id);
+      const kunci = itemId ? String(itemId) : ('msg:' + k.id);
+      if (sudahUlang.has(kunci)) continue;                 // sudah/sedang dikirim ulang — jangan tandai gagal lagi
+      if (rec && rec.kirim && rec.kirim.jid) {
+        sudahUlang.add(kunci);
+        while (sudahUlang.size > 1000) sudahUlang.delete(sudahUlang.values().next().value);
+        console.error('[error-ack] WhatsApp menandai pesan gagal — kirim ulang otomatis dalam 15 dtk (antrean ' + (itemId || '-') + ')');
+        const t = setTimeout(() => {
+          timerUlang.delete(k.id);
+          kirimUlangOtomatis(k.id, rec, itemId).catch(e => console.error('[ulang] ' + (e && e.message || e)));
+        }, 15000);
+        timerUlang.set(k.id, t);
+        continue;
+      }
       if (!itemId || !token) continue;
       console.error('[gagal-ack] WhatsApp menandai pesan gagal — antrean ' + itemId);
       setTimeout(() => {
         api({ p: 'kwitansi' }, { act: 'gagal', token, id: itemId, pesan: 'WhatsApp menandai pengiriman gagal — kirim ulang dari Riwayat Kirim' })
           .catch(() => {});
       }, 1200);
+    }
+  });
+
+  /* Permintaan retry MEDIA dari penerima (unduhan gambar gagal — URL mati /
+     mediaKey kedaluwarsa). Baileys 6.7.24 tak punya API respons re-upload,
+     jadi satu-satunya perbaikan praktis: kirim ulang gambar sbg pesan baru
+     (ambil ulang dari URL lewat API). Sekali per pesan (sudahUlang). */
+  sock.ev.on('messages.media-update', (updates) => {
+    if (sock !== sockAktif) return;
+    for (const u of (updates || [])) {
+      const k = u && u.key;
+      if (!k || !k.fromMe || !k.id || !u.error) continue;
+      const rec = pesanTerkirim.get(k.id);
+      if (!rec || !rec.kirim || !rec.kirim.jid) continue;
+      const itemId = antrePesan.get(k.id) || rec.itemId || 0;
+      const kunci = itemId ? String(itemId) : ('msg:' + k.id);
+      if (sudahUlang.has(kunci)) continue;
+      sudahUlang.add(kunci);
+      while (sudahUlang.size > 1000) sudahUlang.delete(sudahUlang.values().next().value);
+      console.error('[media] penerima gagal mengunduh media pesan ' + k.id + ' — dikirim ulang otomatis');
+      kirimUlangOtomatis(k.id, rec, itemId).catch(e => console.error('[ulang] ' + (e && e.message || e)));
     }
   });
 
@@ -340,6 +465,17 @@ async function start() {
     }
   });
 }
+
+/* ---------- jaga berkas pesan ikut tertulis walau proses berhenti ----------
+   'exit' mencakup process.exit(); sinyal default (SIGTERM/SIGKILL hosting)
+   TIDAK memicu 'exit', jadi SIGINT/SIGTERM diterjemahkan ke exit dulu.
+   uncaughtException: simpan lalu keluar (hosting memulihkan proses);
+   unhandledRejection: cukup dicatat — jangan membunuh bot karena satu promise. */
+process.on('exit', tulisPesanSekarang);
+process.on('SIGINT', () => process.exit(0));
+process.on('SIGTERM', () => process.exit(0));
+process.on('uncaughtException', (e) => { console.error('[fatal] ' + ((e && e.stack) || e)); process.exit(1); });
+process.on('unhandledRejection', (e) => { console.error('[reject] ' + ((e && e.stack) || e)); });
 
 jalankanStatusServer();
 start().catch((e) => { console.error(e); process.exit(1); });

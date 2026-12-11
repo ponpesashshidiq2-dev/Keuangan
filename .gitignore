@@ -25,6 +25,8 @@ data/gdrive-jalan.txt
 bot/node_modules/
 bot/sesi/
 bot/config.json
+bot/pesan-terkirim.json
+bot/pesan-terkirim.json.tmp
 
 # File sistem
 Thumbs.db
