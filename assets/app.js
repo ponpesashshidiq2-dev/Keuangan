@@ -1013,6 +1013,8 @@ async function segarkanNoBkk() {
     const r = await API.get('/api/jurnal?act=next&arah=keluar&sumber=' + encodeURIComponent(sumber));
     const no = (r && r.no_bkk) || '';
     if (!no) return;
+    /* sumber dana sudah berganti saat menunggu → biarkan pemanggilan terbaru yang mengisi */
+    if (jurnalSumberAktif() !== sumber) return;
     if (JNO_AUTO || el.value.trim() === '') el.value = no;
     const v = $('#j-bkk-v'), s = $('#j-bkk-s');
     const seri = (no.split('/')[1] || '');
@@ -1339,7 +1341,7 @@ async function pageJurnal() {
       <div class="stat saldo"><div class="stat-ico">💰</div><div class="stat-label">Total Pemasukan</div><div class="stat-value" id="j-total-v" style="font-size:19px">${fmt(total)}</div><div class="stat-sub" id="j-jml">${jumlah} entry jurnal</div></div>
       <div class="stat"><div class="stat-ico">💵</div><div class="stat-label">Cas</div><div class="stat-value" id="j-cas-v" style="font-size:19px">${fmt(per.Cas)}</div></div>
       <div class="stat"><div class="stat-ico">🏦</div><div class="stat-label">Transfer Bank</div><div class="stat-value" id="j-trf-v" style="font-size:19px">${fmt(per.BRI + per.BSI + per.BPD)}</div><div class="stat-sub" id="j-trf-s">BRI ${fmt(per.BRI)} · BSI ${fmt(per.BSI)} · BPD ${fmt(per.BPD)}</div></div>
-      <div class="stat iuran"><div class="stat-ico">📒</div><div class="stat-label">BKM Tahun Ini</div><div class="stat-value">${(next.no_bkm || '').split('/').pop()}</div><div class="stat-sub">nomor berikutnya: ${esc(next.no_bkm || '-')}<br>jumlah kas masuk: <strong class="pos">${lapTahun && lapTahun.ringkas ? fmt(lapTahun.ringkas.masuk) : '-'}</strong></div></div>`
+      <div class="stat iuran"><div class="stat-ico">📒</div><div class="stat-label">BKM Tahun Ini</div><div class="stat-value" id="j-bkm-v">${(next.no_bkm || '').split('/').pop()}</div><div class="stat-sub" id="j-bkm-s">nomor berikutnya: ${esc(next.no_bkm || '-')}<br>jumlah kas masuk: <strong class="pos">${lapTahun && lapTahun.ringkas ? fmt(lapTahun.ringkas.masuk) : '-'}</strong></div></div>`
       : `
       <div class="stat saldo"><div class="stat-ico">💸</div><div class="stat-label">Total Pengeluaran</div><div class="stat-value" id="j-total-v" style="font-size:19px">${fmt(total)}</div><div class="stat-sub" id="j-jml">${jumlah} entry jurnal</div></div>
       <div class="stat"><div class="stat-ico">💵</div><div class="stat-label">Cas</div><div class="stat-value" id="j-cas-v" style="font-size:19px">${fmt(per.Cas)}</div></div>
@@ -1989,7 +1991,7 @@ async function pageJurnal() {
           await API.put('/api/jurnal/' + JEDIT, tunggal);
           toast('Jurnal diperbarui — kas ikut disesuaikan');
         } catch (e) { return toast(e.message, 'error'); }
-        JEDIT = null; refreshSaldo(); pageJurnal(); return;
+        refreshSaldo(); jurnalSetelahEntry(); return;
       }
 
       if (JPILIH.size > 0 || JKASKUS.length > 0) {
@@ -2021,9 +2023,7 @@ async function pageJurnal() {
           STATE.jurnal.tanggal = payload.tanggal;
         } catch (e) { return toast(e.message, 'error'); }
         const noBkmMasuk = (Array.isArray(r.jurnal) && r.jurnal[0] && r.jurnal[0].no_bkm) || '';
-        JPILIH = new Set(); JTAGIHAN = []; JKASKUS = []; JNOM_OVR = {};
-        keranjangHapus();          /* draf selesai — entry sudah jadi satu BKM */
-        refreshSaldo(); pageJurnal();
+        refreshSaldo(); jurnalSetelahEntry();   /* form langsung kosong — draf keranjang ikut dibuang */
         if (noBkmMasuk) kirimInfoWaWali(noBkmMasuk, payload.nama);
         return;
       }
@@ -2035,7 +2035,7 @@ async function pageJurnal() {
         toast('Entry tersimpan ke jurnal & kas');
         STATE.jurnal.tanggal = tunggal.tanggal;
       } catch (e) { return toast(e.message, 'error'); }
-      refreshSaldo(); pageJurnal();
+      refreshSaldo(); jurnalSetelahEntry();
       /* kas masuk utk santri (termasuk preset kas khusus) → info + kwitansi ke WA wali */
       if (rT && rT.no_bkm && cocok) kirimInfoWaWali(rT.no_bkm, tunggal.nama);
     };
@@ -2128,7 +2128,7 @@ async function pageJurnal() {
             + (rK && rK.wa_antre ? ' • Info transaksi ke wali diantre' : ''));
           STATE.jurnal.tanggal = payload.tanggal;
         }
-        JEDIT = null; refreshSaldo(); pageJurnal();
+        refreshSaldo(); jurnalSetelahEntry();
       } catch (e) { toast(e.message, 'error'); }
     };
   }
@@ -2311,6 +2311,118 @@ function jurnalMuatEdit(id) {
   if (!j) return;
   JEDIT = id;
   jurnalIsiForm(j);
+}
+
+/** Kosongkan form Entry Jurnal di tempat — SEKETIKA, tanpa menunggu render ulang halaman.
+    Dipanggil langsung sesudah Entry sukses supaya entry berikutnya bisa langsung diklik.
+    Isi transaksi dibersihkan; tanggal ikut STATE, akun/sumber/preset dikembalikan seperti
+    form baru (cermin perilaku render ulang). */
+function jurnalFormKosongkan() {
+  if (!$('#j-entry')) return;                 /* mode riwayat — form tidak dirender */
+  const masuk = STATE.jurnal.arah !== 'keluar';
+  const modeEdit = !!JEDIT;
+  JEDIT = null;
+  const v = (id, x) => { const e = $('#' + id); if (e) e.value = x; };
+  v('j-tgl', STATE.jurnal.tanggal || today());
+  v('j-nama', ''); v('j-nom', ''); v('j-ket', '');
+  if (masuk) {
+    v('j-kelas', ''); v('j-jenis', 'Cas'); v('j-bkm', '');
+    JNOM_AUTO = false;
+    JPILIH = new Set(); JKASKUS = []; JTAGIHAN = []; JNANTI = []; JNOM_OVR = {};
+    JLUNAS = 0; JEMPTY = ''; JCUR = null;
+    keranjangHapus();                          /* draf keranjang selesai — entry sudah jadi */
+    jurnalTagihanSelect(null, null);
+    jurnalAkunSelect('masuk', '');
+    jurnalPasangPreset('masuk');
+    jurnalToggleKreditur();
+    buktiReset();
+    buktiPreview('j-bt-prev', 'j-bt-del', ''); buktiTampilTransfer();
+    /* change → jurnalNamaPick: sembunyikan kotak tagihan & keranjang, sinkronkan hint */
+    const nEl = $('#j-nama');
+    if (nEl) nEl.dispatchEvent(new Event('change'));
+    const hint = $('#j-hint');
+    if (hint) hint.innerHTML = 'Pilih nama santri untuk munculkan daftar tagihan yang belum terbayar — atau langsung isi nominal & akun untuk kas masuk manual.';
+  } else {
+    v('j-dibayar', '');
+    const bkkEl = $('#j-bkk');
+    JNO_AUTO = true;
+    if (bkkEl) {
+      bkkEl.value = '';                        /* diisi lagi oleh jurnalSegarkanRingkas */
+      /* mode edit tak memasang pendengar input saat render — pasang supaya nomor
+         ketikan user tidak tertimpa saat sumber dana diganti */
+      if (modeEdit) bkkEl.oninput = () => { JNO_AUTO = bkkEl.value.trim() === ''; };
+    }
+    jurnalAkunSelect('keluar', '');
+    jurnalSumberSelect('');
+    jurnalPasangPreset('keluar');              /* preset aktif → akun & sumber terisi lagi */
+    buktiReset();
+    buktiPreview('j-nt-prev', 'j-nt-del', ''); buktiPreview('j-ttd-prev', 'j-ttd-del', '');
+    /* change → syncKreditur: hint saldo kas khusus, mode kreditur & visibilitas field nama */
+    const nEl = $('#j-nama');
+    if (nEl) nEl.dispatchEvent(new Event('change'));
+  }
+  /* keluar dari mode edit: label tombol & judul kembali seperti entry baru */
+  const bE = $('#j-entry');
+  if (bE) { bE.textContent = '✔ Entry'; bE.blur(); }   /* blur — Enter tak mengulang entry */
+  const bB = $('#j-batal'); if (bB) bB.hidden = true;
+  const tF = $('#j-form-title');
+  if (tF) tF.textContent = masuk ? '✏️ Entry Kas Masuk' : '✏️ Entry Kas Keluar';
+}
+
+/** Perbarui kartu statistik Entry Jurnal & nomor BKM/BKK berikutnya DI TEMPAT — tanpa
+    render ulang halaman, sehingga form yang baru dikosongkan tidak terganggu. */
+let JSEGERA = 0;
+async function jurnalSegarkanRingkas() {
+  const tok = ++JSEGERA;
+  const f = STATE.jurnal;
+  const arah0 = f.arah === 'keluar' ? 'keluar' : 'masuk';
+  const masuk = arah0 === 'masuk';
+  const qs = new URLSearchParams();
+  if (f.dari) qs.set('dari', f.dari);
+  if (f.sampai) qs.set('sampai', f.sampai);
+  if (f.jenis_transaksi && f.jenis_transaksi !== 'semua') qs.set('jenis_transaksi', f.jenis_transaksi);
+  qs.set('arah', arah0);
+  const thn = String(f.tanggal || today()).slice(0, 4) || String(jamServer().getFullYear());
+  try {
+    const [stR, next, lapTahun] = await Promise.all([
+      API.get('/api/jurnal?act=stat' + (qs.toString() ? '&' + qs : '')),
+      API.get('/api/jurnal?act=next&arah=' + arah0),
+      masuk ? API.get('/api/laporan?dari=' + thn + '-01-01&sampai=' + thn + '-12-31').catch(() => null) : Promise.resolve(null)
+    ]);
+    if (tok !== JSEGERA) return;                          /* sudah ada penyegaran lebih baru */
+    if (STATE.page !== 'entry-jurnal' || STATE.jurnal.arah !== arah0) return;   /* halaman sudah berubah */
+    let st = stR;
+    if (Array.isArray(st)) {                              /* server lama tanpa act=stat */
+      const list = st;
+      const per = { Cas: 0, BRI: 0, BSI: 0, BPD: 0 };
+      list.forEach(j => { const k = j.jenis_transaksi || 'Cas'; if (per[k] !== undefined) per[k] += Number(j.nominal) || 0; });
+      st = { total: list.reduce((a, j) => a + (Number(j.nominal) || 0), 0), jumlah: list.length, per };
+    }
+    const per = Object.assign({ Cas: 0, BRI: 0, BSI: 0, BPD: 0 }, (st && st.per) || {});
+    setTeks('j-total-v', fmt(Number(st && st.total) || 0));
+    setTeks('j-jml', (Number(st && st.jumlah) || 0) + ' entry jurnal');
+    setTeks('j-cas-v', fmt(per.Cas));
+    setTeks('j-trf-v', fmt(per.BRI + per.BSI + per.BPD));
+    setTeks('j-trf-s', 'BRI ' + fmt(per.BRI) + ' · BSI ' + fmt(per.BSI) + ' · BPD ' + fmt(per.BPD));
+    if (masuk) {
+      const no = (next && next.no_bkm) || '';
+      const bkmEl = $('#j-bkm');
+      if (bkmEl && no && !bkmEl.value.trim()) bkmEl.value = no;   /* jangan timpa ketikan user */
+      setTeks('j-bkm-v', no.split('/').pop());
+      const sB = $('#j-bkm-s');
+      if (sB) sB.innerHTML = 'nomor berikutnya: ' + esc(no || '-')
+        + '<br>jumlah kas masuk: <strong class="pos">'
+        + (lapTahun && lapTahun.ringkas ? fmt(lapTahun.ringkas.masuk) : '-') + '</strong>';
+    } else {
+      segarkanNoBkk();                                   /* No BKK + kartu BKK Tahun Ini (ikut seri sumber) */
+    }
+  } catch (e) { /* senyap — form tetap bisa dipakai utk entry berikutnya */ }
+}
+
+/** Entry sukses → kosongkan form lebih dulu (seketika), kartu & nomor menyusul di latar */
+function jurnalSetelahEntry() {
+  jurnalFormKosongkan();
+  jurnalSegarkanRingkas();
 }
 
 /* =========================================================
@@ -2551,7 +2663,26 @@ function modalPembagian(listSantri, kode) {
   render();
 }
 
-async function pageMutasi(kode) {
+/** Kosongkan form Entry Jurnal per-akun (Mutasi UPJ) di tempat — seketika, tanpa menunggu
+    render ulang; tombol langsung aktif lagi utk entry berikutnya. */
+function mjFormKosongkan() {
+  const v = (id, x) => { const e = $('#' + id); if (e) e.value = x; };
+  v('mj-tgl', today()); v('mj-nom', ''); v('mj-ket', ''); v('mj-nama', ''); v('mj-bkk', '');
+  const sk = $('#mj-saldo-k'); if (sk) { sk.textContent = ''; sk.style.color = ''; }
+  const b = $('#mj-simpan'); if (b) { b.disabled = false; b.textContent = '✔ Entry'; b.blur(); }
+}
+/** Form entry per-akun sudah diketik user (isi field / fokus) → jangan ditimpa render ulang */
+function mjFormKotor() {
+  const a = document.activeElement;
+  if (a && /^(INPUT|SELECT|TEXTAREA)$/.test(a.tagName) && /^mj-/.test(a.id || '')) return true;
+  const v = (id) => { const e = $('#' + id); return e ? String(e.value || '').trim() : ''; };
+  if (v('mj-nama') || v('mj-nom') || v('mj-ket')) return true;
+  const tgl = v('mj-tgl');
+  return !!tgl && tgl !== today();
+}
+
+async function pageMutasi(kode, opt) {
+  const halus = !!(opt && opt.halus);   /* refresh setelah Entry sukses — jaga form bila user sudah mengetik */
   const cfg = MUTASI_CFG[kode];
   if (!cfg) { location.hash = '#/dashboard'; return; }
   const upj = peranUpj();
@@ -2596,6 +2727,17 @@ async function pageMutasi(kode) {
   const seriBkk = (String(nextBkk).match(/^BKK\/([^/]+)/) || [])[1] || '-';
   /* user sudah pindah halaman saat data dimuat → jangan timpa konten halaman baru */
   if (STATE.page !== 'mutasi-' + kode) return;
+  /* refresh halus setelah Entry & user sudah mengetik entry berikutnya → form & tabel
+     dibiarkan; kartu statistik diperbarui di tempat (tabel menyusul pada kunjungan berikutnya) */
+  if (halus && mjFormKotor()) {
+    setTeks('m-saldo-v', fmt(data.saldo_akhir));
+    setTeks('m-masuk-v', fmt(data.total_masuk));
+    setTeks('m-keluar-v', fmt(data.total_keluar));
+    setTeks('m-jumlah-v', String(data.jumlah));
+    setTeks('m-ft-masuk', fmt(data.total_masuk));
+    setTeks('m-ft-keluar', fmt(data.total_keluar));
+    return;
+  }
   const list = Array.isArray(data.list) ? data.list : [];
   const rekap = Array.isArray(data.per_santri) ? data.per_santri : [];
   const pembList = Array.isArray(pemb.list) ? pemb.list : [];
@@ -2614,7 +2756,7 @@ async function pageMutasi(kode) {
     </div>
 
     <div class="grid grid-4">
-      <div class="stat saldo"><div class="stat-ico">${cfg.ico}</div><div class="stat-label">Saldo ${esc(cfg.akun)}</div><div class="stat-value" style="font-size:19px">${fmt(data.saldo_akhir)}</div><div class="stat-sub">Saldo awal ${fmt(data.saldo_awal)}</div></div>
+      <div class="stat saldo"><div class="stat-ico">${cfg.ico}</div><div class="stat-label">Saldo ${esc(cfg.akun)}</div><div class="stat-value" id="m-saldo-v" style="font-size:19px">${fmt(data.saldo_akhir)}</div><div class="stat-sub">Saldo awal ${fmt(data.saldo_awal)}</div></div>
       <div class="stat masuk"><div class="stat-ico">⬆️</div><div class="stat-label">Total Masuk</div><div class="stat-value" id="m-masuk-v" style="font-size:19px">${fmt(data.total_masuk)}</div><div class="stat-sub">periode ditampilkan</div></div>
       <div class="stat keluar"><div class="stat-ico">⬇️</div><div class="stat-label">Total Keluar</div><div class="stat-value" id="m-keluar-v" style="font-size:19px">${fmt(data.total_keluar)}</div><div class="stat-sub">periode ditampilkan</div></div>
       <div class="stat iuran"><div class="stat-ico">📒</div><div class="stat-label">Jumlah Mutasi</div><div class="stat-value" id="m-jumlah-v">${data.jumlah}</div><div class="stat-sub">baris pada filter ini</div></div>
@@ -2840,8 +2982,10 @@ async function pageMutasi(kode) {
           const r = await API.post('/api/jurnal', payload);
           toast('Entry ' + cfg.akun + ' tersimpan — ' + (r.no_bkk || '')
             + (r && r.wa_antre ? ' • Info transaksi ke wali diantre' : ''));
+          mjFormKosongkan();                      /* form langsung siap entry berikutnya — tanpa jeda */
+          upjIsiNoBkk(bkkEl, sumberK, autoBkk);  /* No BKK berikutnya menyusul di latar */
           refreshSaldo();
-          pageMutasi(kode);
+          pageMutasi(kode, { halus: true });      /* kartu & tabel menyusul — form dijaga bila user sudah mengetik */
         } catch (e) {
           btn.disabled = false; btn.textContent = '✔ Entry';
           toast(e.message, 'error');
@@ -3411,11 +3555,38 @@ async function pageUpjDashboard() {
    JURNAL KAS KELUAR (halaman UPJ) — form entry satu baris +
    riwayat pencatatan UPJ; kartu saldo & tarik tunai ada di Dashboard
    ========================================================= */
-async function pageKaskusKeluar() {
+/** Kosongkan form Entry Kas Keluar (Kas Khusus Keluar UPJ) di tempat — seketika, tanpa
+    menunggu render ulang; tombol langsung aktif lagi utk entry berikutnya. */
+function kkjFormKosongkan() {
+  const v = (id, x) => { const e = $('#' + id); if (e) e.value = x; };
+  v('kkj-tgl', today()); v('kkj-nom', ''); v('kkj-ket', ''); v('kkj-dib', '');
+  v('kkj-nama', ''); v('kkj-bkk', '');
+  const ak = $('#kkj-akun'); if (ak) ak.value = '';
+  const sr = $('#kkj-sumber'); if (sr) sr.value = '';
+  const jn = $('#kkj-jenis'); if (jn) jn.value = 'Cas';
+  buktiReset();
+  buktiPreview('kkj-nt-prev', 'kkj-nt-del', ''); buktiPreview('kkj-ttd-prev', 'kkj-ttd-del', '');
+  const b = $('#kkj-simpan'); if (b) { b.disabled = false; b.textContent = '✔ Entry'; b.blur(); }
+}
+/** Form entry kas keluar sudah diketik user (isi field / fokus / foto) → jangan ditimpa render ulang */
+function kkjFormKotor() {
+  const a = document.activeElement;
+  if (a && /^(INPUT|SELECT|TEXTAREA)$/.test(a.tagName) && /^kkj-/.test(a.id || '')) return true;
+  const v = (id) => { const e = $('#' + id); return e ? String(e.value || '').trim() : ''; };
+  if (v('kkj-nama') || v('kkj-nom') || v('kkj-ket') || v('kkj-dib')) return true;
+  const tgl = v('kkj-tgl');
+  if (tgl && tgl !== today()) return true;
+  return !!(JB64.nota || JB64.ttd);
+}
+
+async function pageKaskusKeluar(opt) {
+  const halus = !!(opt && opt.halus);   /* refresh setelah Entry sukses — layari & jaga form */
   const f = Object.assign({ dari: '', sampai: '', q: '' }, STATE.kaskusKeluar);
   STATE.kaskusKeluar = f;
   const c = $('#content');
-  c.innerHTML = `<div class="empty"><div class="empty-ico">⏳</div><p>Memuat data…</p></div>`;
+  /* kunjungan pertama → layari "Memuat data…"; refresh halus setelah Entry → layar lama
+     (form yang baru dikosongkan) tetap tampil sampai data baru siap */
+  if (!halus) c.innerHTML = `<div class="empty"><div class="empty-ico">⏳</div><p>Memuat data…</p></div>`;
 
   const qs = new URLSearchParams();
   if (f.dari) qs.set('dari', f.dari);
@@ -3431,6 +3602,8 @@ async function pageKaskusKeluar() {
       API.get('/api/kreditur?act=daftar').then(r => (r && r.list) || []).catch(() => [])
     ]);
   } catch (e) {
+    /* refresh halus gagal → layar lama tetap (entry sudah tersimpan, data menyusul) */
+    if (halus) return;
     c.innerHTML = `<div class="empty"><div class="empty-ico">⚠️</div><p>${esc(e.message || e)}</p>
       <button class="btn" id="kkj-ulang">Coba Lagi</button></div>`;
     const u = $('#kkj-ulang'); if (u) u.onclick = () => pageKaskusKeluar();
@@ -3450,6 +3623,9 @@ async function pageKaskusKeluar() {
   const peta = (akunP && akunP.peta) || {};
   /* user sudah pindah halaman saat data dimuat → jangan timpa konten halaman baru */
   if (STATE.page !== 'kaskus-keluar') return;
+  /* refresh halus setelah Entry & user sudah mengetik entry berikutnya → form & tabel
+     dibiarkan (saldo sidebar sudah diperbarui di atas) */
+  if (halus && kkjFormKotor()) return;
 
   const barisRiw = (j, i) => {
     const penerima = j.dibayarkan || j.nama || '';
@@ -3676,8 +3852,10 @@ async function pageKaskusKeluar() {
       const r = await API.post('/api/jurnal', payload);
       toast('Entry kas keluar tersimpan — ' + (r.no_bkk || '')
         + (r && r.wa_antre ? ' • Info transaksi ke wali diantre' : ''));
+      kkjFormKosongkan();                       /* form langsung siap entry berikutnya — tanpa jeda */
+      toggleKK();                               /* sumber & akun dikosongkan → kolom tampil lagi */
       STATE.kaskusKeluar = {};
-      pageKaskusKeluar();
+      pageKaskusKeluar({ halus: true });        /* riwayat menyusul — form dijaga bila user sudah mengetik */
     } catch (e) {
       btn.disabled = false; btn.textContent = '✔ Entry';
       toast(e.message, 'error');
