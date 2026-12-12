@@ -28,6 +28,9 @@ bot/config.json
 bot/pesan-terkirim.json
 bot/pesan-terkirim.json.tmp
 
+# Log script jalankan/berhenti (jalankan.ps1)
+log/
+
 # File sistem
 Thumbs.db
 .DS_Store

@@ -5,7 +5,8 @@
   "description": "Bot WhatsApp Web (Baileys) utk aplikasi Keuangan Pondok Pesantren - kirim kwitansi & surat tagihan dari antrean, QR/pairing login, server status utk shared hosting",
   "main": "index.js",
   "scripts": {
-    "start": "node index.js"
+    "start": "node index.js",
+    "run": "node index.js"
   },
   "dependencies": {
     "@whiskeysockets/baileys": "6.7.24",
