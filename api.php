@@ -1911,8 +1911,8 @@ function bridge_http_get(string $url, string $key): array {
         $ch = curl_init($url);
         curl_setopt_array($ch, [
             CURLOPT_RETURNTRANSFER => true,
-            CURLOPT_TIMEOUT         => 6,
-            CURLOPT_CONNECTTIMEOUT  => 4,
+            CURLOPT_TIMEOUT         => 15,
+            CURLOPT_CONNECTTIMEOUT  => 8,
             CURLOPT_HTTPHEADER      => $header,
             CURLOPT_FOLLOWLOCATION  => true,
             CURLOPT_MAXREDIRS       => 2,
@@ -1925,7 +1925,7 @@ function bridge_http_get(string $url, string $key): array {
         $ctx = stream_context_create(['http' => [
             'method'        => 'GET',
             'header'        => implode("\r\n", $header),
-            'timeout'       => 6,
+            'timeout'       => 15,
             'ignore_errors' => true,
         ]]);
         $hasil = @file_get_contents($url, false, $ctx);

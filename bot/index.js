@@ -130,8 +130,10 @@ const KEY = String(process.env.WA_KEY || process.env.STATUS_KEY || KONFIG.wa_key
 
 /* ---------- server status (wajib di shared hosting: host butuh proses listen port) ---------- */
 function jalankanStatusServer() {
-  const port = Number(process.env.PORT || KONFIG.status_port || 0);
-  if (!port) return;
+  /* Passenger/cPanel: port diabaikan (socket diganti Passenger) — listen() tetap
+     WAJIB dipanggil supaya Passenger menganggap app siap; tanpa itu request
+     menggantung (timeout 0 byte). Default 3210 utk pemakaian lokal. */
+  const port = Number(process.env.PORT || KONFIG.status_port || 3210);
   const srv = http.createServer((req, res) => {
     const kirim = (code, obj) => {
       res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8' });

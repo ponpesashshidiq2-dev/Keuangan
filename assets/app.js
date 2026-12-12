@@ -11408,26 +11408,57 @@ async function pagePengaturan() {
 
   /* --- login WhatsApp: QR barcode / kode pairing --- */
   const muatWa = async () => {
+    if (window.__waMemuat) return;          /* jangan tumpuk — cek bridge bisa lambat */
+    window.__waMemuat = true;
     try {
       const st = await API.get('/api/wa');
+      /* status LIVE dari bridge (server → bot): sumber kebenaran "bot sedang
+         tersambung?". state wa.json bisa tertinggal (POST status dari bot
+         gagal / bot baru restart), sehingga panel keliru menyuruh scan QR
+         padahal sesi WhatsApp sebenarnya masih terbuka. */
+      let brR = null;
+      if (p.wa_bridge_url) {
+        try { brR = await API.get('/api/wa?act=bridge'); } catch (e) { brR = null; }
+      }
+      const br   = (brR && brR.ok) ? (brR.data || null) : null;
+      const loginBridge = !!(br && br.login);
+      /* bridge terjangkau → status akhir dari bridge; bridge tak terjangkau →
+         pakai state wa.json seperti biasa */
+      const status = br
+        ? (loginBridge ? 'login' : (st.status === 'login' ? 'reconnect' : st.status))
+        : st.status;
+      const no = (br && br.no) || st.no || '';
       const badge = $('#wa-status');
-      const label = { logout: 'Belum login', menunggu_scan: 'Menunggu scan', meminta_kode: 'Meminta kode…', kode_aktif: 'Kode aktif', login: 'Terhubung' };
+      const label = { logout: 'Belum login', menunggu_scan: 'Menunggu scan', meminta_kode: 'Meminta kode…', kode_aktif: 'Kode aktif', login: 'Terhubung', reconnect: 'Menyambung ulang…' };
       if (badge) {
-        badge.textContent = label[st.status] || st.status || '-';
-        badge.className = 'badge ' + (st.status === 'login' ? 'lunas'
-          : (st.status === 'menunggu_scan' || st.status === 'kode_aktif' || st.status === 'meminta_kode') ? 'sebagian' : 'belum');
+        badge.textContent = label[status] || status || '-';
+        badge.className = 'badge ' + (status === 'login' ? 'lunas'
+          : (status === 'menunggu_scan' || status === 'kode_aktif' || status === 'meminta_kode' || status === 'reconnect') ? 'sebagian' : 'belum');
       }
       const kd = $('#wa-kode');
       if (kd) kd.textContent = st.kode ? String(st.kode).split('').join(' ') : '— — — — — — — —';
       const inNo = $('#wa-no');
-      if (inNo && !inNo.value && st.no) inNo.value = String(st.no);
+      if (inNo && !inNo.value && no) inNo.value = String(no);
       const up = $('#wa-updated');
-      if (up) up.textContent = [st.no ? 'Nomor bot: ' + st.no : '', st.diperbarui ? 'Terakhir diperbarui: ' + st.diperbarui : ''].filter(Boolean).join(' • ');
+      if (up) up.textContent = [
+        no ? 'Nomor bot: ' + no : '',
+        brR && brR.ok ? 'Bridge: terhubung' + (brR.rtt_ms ? ' (' + brR.rtt_ms + ' ms)' : '') : '',
+        st.diperbarui ? 'Terakhir diperbarui: ' + st.diperbarui : ''
+      ].filter(Boolean).join(' • ');
       const cv = $('#wa-qr');
       if (cv) {
         const hint = $('#wa-qr-hint');
-        if (st.qr) {
-          if (hint) hint.hidden = true;
+        if (status === 'login') {
+          /* sudah login lewat bridge — jangan tampilkan QR/usulan scan lagi */
+          cv.innerHTML = '<div class="wa-qr-ph">Terhubung<br>tidak perlu scan</div>';
+          if (hint) { hint.hidden = false; hint.textContent = 'Bot sudah terhubung ke WhatsApp — tidak perlu scan QR.'; }
+        } else if (status === 'reconnect') {
+          /* bridge bilang bot belum login padahal terakhir login — biasanya
+             bot baru restart / koneksi WA terputus sesaat, tunggu dulu */
+          cv.innerHTML = '<div class="wa-qr-ph">Menyambung<br>ulang…</div>';
+          if (hint) { hint.hidden = false; hint.textContent = 'Bot sedang menyambung ulang ke WhatsApp — tunggu beberapa detik, lalu tekan Cek Status Bridge.'; }
+        } else if (st.qr) {
+          if (hint) { hint.hidden = false; hint.textContent = 'Scan QR ini dari HP: WhatsApp → Perangkat tertaut → Tautkan perangkat.'; }
           cv.innerHTML = '';
           if (window.QRCode) {
             try {
@@ -11442,6 +11473,7 @@ async function pagePengaturan() {
         }
       }
     } catch (e) { toast(e.message, 'error'); }
+    finally { window.__waMemuat = false; }
   };
   muatWa();
   /* QR dari bot dikirim kapan saja — muat ulang otomatis selama halaman terbuka */
@@ -11498,6 +11530,7 @@ async function pagePengaturan() {
     const d = r.data || {};
     const login = !!d.login;
     wbSetAktif(login, login ? ('Aktif' + (d.no ? ' · ' + d.no : '')) : 'Tidak Aktif');
+    muatWa();                                    /* segarkan badge + area QR dari status bridge */
     if (!senyap) {
       if (r.ok && login) toast('Bridge aktif — bot login' + (d.no ? ' (' + d.no + ')' : ''));
       else if (r.ok) toast('Bridge terhubung, tetapi bot BELUM login — scan QR di bawah', 'error');
