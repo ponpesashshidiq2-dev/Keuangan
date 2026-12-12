@@ -27,6 +27,8 @@ bot/sesi/
 bot/config.json
 bot/pesan-terkirim.json
 bot/pesan-terkirim.json.tmp
+bot/.kunci-sesi
+bot/.status-bridge.json
 
 # Log script jalankan/berhenti (jalankan.ps1)
 log/

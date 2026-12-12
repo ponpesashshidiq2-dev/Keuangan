@@ -78,9 +78,19 @@ let jalanPollKode = false;
 let timerMulai = null;    // jadwal start() ulang — dicegah menumpuk bila 'close' berulang
 /* peristiwa koneksi terakhir (login/putus+kode/qr) + waktunya — dikirim ke panel
    lewat status bridge supaya "Cek Status Bridge" langsung menunjukkan penyebab
-   bot menyambung ulang tanpa perlu buka log hosting */
+   bot menyambung ulang tanpa perlu buka log hosting. Pemegang kunci juga
+   menulisnya ke file supaya proses non-pemilik bisa melaporkan hal yang sama. */
 let infoTerakhir = '';
-const capInfo = (t) => { infoTerakhir = t + ' • ' + new Date().toISOString(); };
+const capInfo = (t) => {
+  infoTerakhir = t + ' • ' + new Date().toISOString();
+  if (!pemilikKunci) return;
+  try {
+    fs.writeFileSync(FILE_STATUS, JSON.stringify({
+      login: !!loginNo, no: loginNo || null, antre: jalanAntre,
+      info: infoTerakhir, waktu: new Date().toISOString(),
+    }));
+  } catch (e) { /* file status gagal ditulis — bukan fatal */ }
+};
 
 /* ---------- penyimpan pesan terkirim utk RETRY WhatsApp ----------
    Bila penerima gagal mendekripsi pesan, WhatsApp meminta kami kirim ulang
@@ -133,6 +143,53 @@ function simpanPesanTerkirim(key, isi, itemId, kirim) {
 /* key utk server status (X-WA-Key) — kosong = server status terbuka */
 const KEY = String(process.env.WA_KEY || process.env.STATUS_KEY || KONFIG.wa_key || KONFIG.status_key || '');
 
+/* ---------- KUNCI SESE — cegah 2 proses memakai sesi WhatsApp yang sama ----------
+   Bila credentials (bot/sesi) tersambung dari 2 proses, WhatsApp menendang
+   koneksi bergantian: putus 408 "Stream Errored (conflict)" → sambung → putus
+   terus-menerus. Terjadi bila aplikasi Node terdaftar 2x di cPanel atau bot
+   juga dijalankan lewat terminal. Kunci file berisi PID: hanya proses PEMEGANG
+   yang membuka socket WA; proses lain hanya menjalankan server status dan
+   membaca laporan pemegang (.status-bridge.json) supaya panel tetap akurat. */
+const KUNCI_SESI     = path.join(__dirname, '.kunci-sesi');
+const FILE_STATUS    = path.join(__dirname, '.status-bridge.json');
+let pemilikKunci = false;
+function ambilKunciSesi() {
+  try {
+    const fd = fs.openSync(KUNCI_SESI, 'wx');
+    fs.writeSync(fd, String(process.pid));
+    fs.closeSync(fd);
+    pemilikKunci = true;
+    return;
+  } catch (e) { /* kunci sudah ada — cek pemiliknya */ }
+  let hidup = false;
+  try {
+    const pid = parseInt(fs.readFileSync(KUNCI_SESI, 'utf8'), 10);
+    if (pid > 0 && pid !== process.pid) {
+      try { process.kill(pid, 0); hidup = true; }
+      catch (eK) { hidup = (eK && eK.code === 'EPERM'); }   // EPERM = proses ada tapi bukan milik kita
+    }
+  } catch (e) { /* kunci rusak / kosong — dianggap mati */ }
+  if (hidup) {
+    console.log('[kunci] sesi dipegang proses lain — proses ini TIDAK membuka socket WA (hanya server status)');
+    return;
+  }
+  try { fs.unlinkSync(KUNCI_SESI); } catch (e) {}
+  try { fs.writeFileSync(KUNCI_SESI, String(process.pid)); pemilikKunci = true; }
+  catch (e) { console.error('[kunci] gagal mengambil alih: ' + e.message); }
+}
+/* laporan status utk proses non-pemilik (dibaca dari file milik pemegang) */
+function bacaStatusPemilik() {
+  try {
+    const st = fs.statSync(FILE_STATUS);
+    if (Date.now() - st.mtimeMs > 90000) {
+      return { login: false, no: null, info: 'proses pemegang sesi tidak aktif — restart aplikasi', waktu: st.mtime.toISOString() };
+    }
+    const d = JSON.parse(fs.readFileSync(FILE_STATUS, 'utf8'));
+    if (d && typeof d === 'object') { d.ok = true; return d; }
+  } catch (e) { /* belum ada laporan */ }
+  return { login: false, no: null, info: 'proses pemegang sesi belum melapor', waktu: '' };
+}
+
 /* ---------- server status (wajib di shared hosting: host butuh proses listen port) ---------- */
 function jalankanStatusServer() {
   /* Passenger/cPanel: port diabaikan (socket diganti Passenger) — listen() tetap
@@ -149,6 +206,8 @@ function jalankanStatusServer() {
       const sama = hk.length === KEY.length && crypto.timingSafeEqual(Buffer.from(hk), Buffer.from(KEY));
       if (!sama) { console.log('[status] akses ditolak — X-WA-Key salah'); return kirim(401, { error: 'key tidak valid' }); }
     }
+    /* proses non-pemilik kunci: laporkan status milik pemegang (baca file) */
+    if (!pemilikKunci) { return kirim(200, Object.assign({ ok: true, antre: false, api: API }, bacaStatusPemilik())); }
     return kirim(200, {
       ok: true,
       login: !!loginNo,
@@ -319,6 +378,7 @@ function mulaiPollKode() {
 
 /* ---------- koneksi WhatsApp ---------- */
 async function start() {
+  if (!pemilikKunci) return;        /* proses lain memegang sesi — jangan buka socket WA (conflict) */
   capInfo('menghubungkan');
   const { state, saveCreds } = await useMultiFileAuthState(SEKSI);
   /* Versi WhatsApp Web harus terbaru - server WA menolak klien lama dgn 405
@@ -465,7 +525,7 @@ async function start() {
       if (!keluar) {
         /* satu jadwal start() ulang — 'close' bisa berulang, jangan menumpuk */
         if (timerMulai) clearTimeout(timerMulai);
-        timerMulai = setTimeout(() => { timerMulai = null; start().catch(e => console.error(e)); }, 3000);
+        timerMulai = setTimeout(() => { timerMulai = null; startDenganUlang(); }, 3000);
       }
       else {
         /* logout: hapus kredensial lalu mulai ulang — QR baru muncul tanpa perlu
@@ -473,7 +533,7 @@ async function start() {
         console.log('Sesi keluar — menghapus bot/sesi lalu memulai ulang untuk QR baru…');
         try { fs.rmSync(SEKSI, { recursive: true, force: true }); } catch (e) {}
         if (timerMulai) clearTimeout(timerMulai);
-        timerMulai = setTimeout(() => { timerMulai = null; start().catch(e => console.error(e)); }, 1500);
+        timerMulai = setTimeout(() => { timerMulai = null; startDenganUlang(); }, 1500);
       }
     }
   });
@@ -485,10 +545,22 @@ async function start() {
    uncaughtException: simpan lalu keluar (hosting memulihkan proses);
    unhandledRejection: cukup dicatat — jangan membunuh bot karena satu promise. */
 process.on('exit', tulisPesanSekarang);
+process.on('exit', () => { if (pemilikKunci) { try { fs.unlinkSync(KUNCI_SESI); } catch (e) {} } });
 process.on('SIGINT', () => process.exit(0));
 process.on('SIGTERM', () => process.exit(0));
 process.on('uncaughtException', (e) => { console.error('[fatal] ' + ((e && e.stack) || e)); process.exit(1); });
 process.on('unhandledRejection', (e) => { console.error('[reject] ' + ((e && e.stack) || e)); });
 
+/* start() gagal TIDAK menghentikan proses (dulu process.exit → Passenger
+   restart → loop tanpa keterangan). Catat di status + coba lagi 10 dtk. */
+function startDenganUlang() {
+  start().catch((e) => {
+    console.error(e);
+    capInfo('gagal start: ' + String((e && e.message) || e).slice(0, 120));
+    if (timerMulai) clearTimeout(timerMulai);
+    timerMulai = setTimeout(() => { timerMulai = null; startDenganUlang(); }, 10000);
+  });
+}
+ambilKunciSesi();
 jalankanStatusServer();
-start().catch((e) => { console.error(e); process.exit(1); });
+startDenganUlang();
