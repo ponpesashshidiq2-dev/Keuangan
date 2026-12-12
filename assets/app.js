@@ -11444,6 +11444,10 @@ async function pagePengaturan() {
         no ? 'Nomor bot: ' + no : '',
         brR && brR.ok ? 'Bridge: terhubung' + (brR.rtt_ms ? ' (' + brR.rtt_ms + ' ms)' : '') : '',
         (br && br.info) ? 'Info bot: ' + br.info : '',
+        (br && br.antre !== undefined) ? 'Loop antre: ' + (br.antre ? 'jalan' : 'MATI') : '',
+        (br && br.node) ? 'Node ' + br.node : '',
+        (br && br.api) ? 'API: ' + br.api : '',
+        (br && br.api_err) ? '⚠ Error API bot: ' + br.api_err : '',
         st.diperbarui ? 'Terakhir diperbarui: ' + st.diperbarui : ''
       ].filter(Boolean).join(' • ');
       const cv = $('#wa-qr');
@@ -11533,7 +11537,12 @@ async function pagePengaturan() {
     wbSetAktif(login, login ? ('Aktif' + (d.no ? ' · ' + d.no : '')) : 'Tidak Aktif');
     muatWa();                                    /* segarkan badge + area QR dari status bridge */
     if (!senyap) {
-      if (r.ok && login) toast('Bridge aktif — bot login' + (d.no ? ' (' + d.no + ')' : ''));
+      if (r.ok && login) {
+        let t = 'Bridge aktif — bot login' + (d.no ? ' (' + d.no + ')' : '');
+        if (d.antre === false) t += ' — ⚠ loop antre MATI';
+        if (d.api_err) t += ' — ⚠ Error API: ' + d.api_err;
+        toast(t, (d.antre === false || d.api_err) ? 'error' : '');
+      }
       else if (r.ok) toast('Bridge terhubung, tetapi bot BELUM login — ' + (d.info || 'scan QR di bawah'), 'error');
       else toast('Bridge HTTP ' + (r.http || '?') + (r.error ? ': ' + r.error : (r.teks ? ' — ' + r.teks : '')), 'error');
     }

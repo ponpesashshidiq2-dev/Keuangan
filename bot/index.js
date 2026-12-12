@@ -45,16 +45,45 @@ if (!API) {
   process.exit(1);
 }
 
+/* error panggilan API terakhir + waktunya — dikirim ke panel lewat status bridge
+   supaya terlihat apakah bot bisa menghubungi api.php (penyebab umum antrian
+   tak pernah terkirim: API_URL salah / fetch bermasalah) */
+let apiError = '';
+/* status pemilik sesi ditulis ke file — proses NON-pemilik (yang hanya menjalankan
+   server status) membacanya utk ikut melaporkan api_err/antre ke panel. Tanpa ini
+   panel hanya tahu error API bila kebetulan menanyai proses pemilik. */
+function tulisStatusFile() {
+  if (!pemilikKunci) return;
+  try {
+    fs.writeFileSync(FILE_STATUS, JSON.stringify({
+      login: !!loginNo, no: loginNo || null, antre: jalanAntre,
+      info: infoTerakhir, api_err: apiError,
+      waktu: new Date().toISOString(),
+    }));
+  } catch (e) { /* file status gagal ditulis — bukan fatal */ }
+}
+/* catat error API hanya bila berubah (sukses membersihkan / gagal menimpa) */
+function catatApiError(msg) {
+  if (apiError === msg) return;
+  apiError = msg;
+  tulisStatusFile();
+}
 async function api(qs, body) {
   const url = API + '?' + new URLSearchParams(qs);
   const opt = body
     ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }
     : {};
-  const r = await fetch(url, opt);
-  const t = await r.text();
-  let j; try { j = JSON.parse(t); } catch (e) { throw new Error('Respons API tidak valid: ' + t.slice(0, 160)); }
-  if (!r.ok) throw new Error(j.pesan || j.error || ('HTTP ' + r.status));
-  return j;
+  try {
+    const r = await fetch(url, opt);
+    const t = await r.text();
+    let j; try { j = JSON.parse(t); } catch (e) { throw new Error('Respons API tidak valid: ' + t.slice(0, 160)); }
+    if (!r.ok) throw new Error(j.pesan || j.error || ('HTTP ' + r.status));
+    catatApiError('');
+    return j;
+  } catch (e) {
+    catatApiError(String((e && e.message) || e).slice(0, 160) + ' @ ' + new Date().toISOString());
+    throw e;
+  }
 }
 
 function normHp(hp) {
@@ -83,13 +112,7 @@ let timerMulai = null;    // jadwal start() ulang — dicegah menumpuk bila 'clo
 let infoTerakhir = '';
 const capInfo = (t) => {
   infoTerakhir = t + ' • ' + new Date().toISOString();
-  if (!pemilikKunci) return;
-  try {
-    fs.writeFileSync(FILE_STATUS, JSON.stringify({
-      login: !!loginNo, no: loginNo || null, antre: jalanAntre,
-      info: infoTerakhir, waktu: new Date().toISOString(),
-    }));
-  } catch (e) { /* file status gagal ditulis — bukan fatal */ }
+  tulisStatusFile();
 };
 
 /* ---------- penyimpan pesan terkirim utk RETRY WhatsApp ----------
@@ -207,7 +230,7 @@ function jalankanStatusServer() {
       if (!sama) { console.log('[status] akses ditolak — X-WA-Key salah'); return kirim(401, { error: 'key tidak valid' }); }
     }
     /* proses non-pemilik kunci: laporkan status milik pemegang (baca file) */
-    if (!pemilikKunci) { return kirim(200, Object.assign({ ok: true, antre: false, api: API }, bacaStatusPemilik())); }
+    if (!pemilikKunci) { return kirim(200, Object.assign({ ok: true, antre: false, api: API, node: process.version }, bacaStatusPemilik())); }
     return kirim(200, {
       ok: true,
       login: !!loginNo,
@@ -215,6 +238,8 @@ function jalankanStatusServer() {
       antre: jalanAntre,
       info: infoTerakhir,
       api: API,
+      api_err: apiError,
+      node: process.version,
       waktu: new Date().toISOString(),
     });
   });
@@ -238,17 +263,19 @@ function koneksiSementara(e) {
 function mulaiAntre() {
   if (jalanAntre) return;
   jalanAntre = true;
+  tulisStatusFile();                     // supaya panel (lewat proses non-pemilik) ikut melihat loop antre hidup
   setInterval(async () => {
     if (!siapKirim()) return;
     if (!token) {                                              // token belum ada / ditolak server — ambil ulang
       try { token = (await api({ p: 'kwitansi', limit: '1' })).token || ''; }
-      catch (e) { return; }
+      catch (e) { console.error('[antre] gagal ambil token: ' + e.message); return; }
       if (!token) return;
     }
     let r;
     try { r = await api({ p: 'kwitansi', act: 'antre', token }); }
     catch (e) {
       if (/token/i.test(String(e.message || ''))) { token = ''; }   // token tidak valid — reset, putaran berikut ambil baru
+      console.error('[antre] gagal ambil antrean: ' + e.message);
       return;                                                        // server sibuk/matikan — coba lagi nanti
     }
     for (const it of (r.list || [])) {
@@ -505,7 +532,8 @@ async function start() {
       sambung = true;
       capInfo('login ' + no);
       console.log('[open] Tersambung sebagai ' + (sock.user && sock.user.name ? sock.user.name : no));
-      try { await api({ p: 'wa' }, { act: 'status', status: 'login', no }); } catch (e) {}
+      try { await api({ p: 'wa' }, { act: 'status', status: 'login', no }); }
+      catch (e) { console.error('[open] gagal lapor login ke aplikasi: ' + e.message); }
       if (!token) {
         try { token = (await api({ p: 'kwitansi', limit: '1' })).token || ''; } catch (e) {}
       }
