@@ -76,6 +76,11 @@ let sockAktif = null;
 let sambung = false;      // true saat connection === 'open'
 let jalanPollKode = false;
 let timerMulai = null;    // jadwal start() ulang — dicegah menumpuk bila 'close' berulang
+/* peristiwa koneksi terakhir (login/putus+kode/qr) + waktunya — dikirim ke panel
+   lewat status bridge supaya "Cek Status Bridge" langsung menunjukkan penyebab
+   bot menyambung ulang tanpa perlu buka log hosting */
+let infoTerakhir = '';
+const capInfo = (t) => { infoTerakhir = t + ' • ' + new Date().toISOString(); };
 
 /* ---------- penyimpan pesan terkirim utk RETRY WhatsApp ----------
    Bila penerima gagal mendekripsi pesan, WhatsApp meminta kami kirim ulang
@@ -149,6 +154,7 @@ function jalankanStatusServer() {
       login: !!loginNo,
       no: loginNo || null,
       antre: jalanAntre,
+      info: infoTerakhir,
       api: API,
       waktu: new Date().toISOString(),
     });
@@ -313,6 +319,7 @@ function mulaiPollKode() {
 
 /* ---------- koneksi WhatsApp ---------- */
 async function start() {
+  capInfo('menghubungkan');
   const { state, saveCreds } = await useMultiFileAuthState(SEKSI);
   /* Versi WhatsApp Web harus terbaru - server WA menolak klien lama dgn 405
      (client_too_old). fetchLatestWaWebVersion membaca client_revision dari
@@ -427,6 +434,7 @@ async function start() {
 
     if (qr) {
       console.log('[qr] QR baru diterima — dikirim ke aplikasi (buka menu Pengaturan)');
+      capInfo('QR baru');
       try { await api({ p: 'wa' }, { act: 'qr', qr }); }
       catch (e) { console.error('[qr] gagal kirim ke aplikasi: ' + e.message); }
     }
@@ -435,6 +443,7 @@ async function start() {
       const no = (sock.user && sock.user.id) || '';
       loginNo = no;
       sambung = true;
+      capInfo('login ' + no);
       console.log('[open] Tersambung sebagai ' + (sock.user && sock.user.name ? sock.user.name : no));
       try { await api({ p: 'wa' }, { act: 'status', status: 'login', no }); } catch (e) {}
       if (!token) {
@@ -449,7 +458,9 @@ async function start() {
       const keluar = code === DisconnectReason.loggedOut;
       loginNo = '';
       sambung = false;
-      console.log('[close] Terputus (' + code + ')' + (keluar ? ' — sudah keluar' : ' — menyambung ulang…'));
+      const pesanErr = (lastDisconnect && lastDisconnect.error && lastDisconnect.error.message) ? String(lastDisconnect.error.message).slice(0, 80) : '';
+      capInfo('putus ' + code + (pesanErr ? ' (' + pesanErr + ')' : ''));
+      console.log('[close] Terputus (' + code + ')' + (keluar ? ' — sudah keluar' : ' — menyambung ulang…') + (pesanErr ? ' — ' + pesanErr : ''));
       try { await api({ p: 'wa' }, keluar ? { act: 'logout' } : { act: 'status', status: 'terputus' }); } catch (e) {}
       if (!keluar) {
         /* satu jadwal start() ulang — 'close' bisa berulang, jangan menumpuk */
