@@ -11399,8 +11399,13 @@ async function pagePengaturan() {
   };
 
   /* --- login WhatsApp: QR barcode (tampil hanya saat WA belum terhubung) --- */
-  const muatWa = async () => {
-    if (window.__waMemuat) return;          /* jangan tumpuk — cek bridge bisa lambat */
+  const muatWa = async (paksa) => {
+    if (window.__waMemuat) {
+      if (!paksa) return;        /* jangan tumpuk — cek bridge bisa lambat */
+      /* dipaksa (tombol Cek Status Bridge): tunggu siklus berjalan selesai dulu */
+      for (let i = 0; i < 60 && window.__waMemuat; i++) { await new Promise(r => setTimeout(r, 100)); }
+      if (window.__waMemuat) return;
+    }
     window.__waMemuat = true;
     try {
       const st = await API.get('/api/wa');
@@ -11414,14 +11419,16 @@ async function pagePengaturan() {
       }
       const br   = (brR && brR.ok) ? (brR.data || null) : null;
       const loginBridge = !!(br && br.login);
-      /* bridge terjangkau → status akhir dari bridge; bridge tak terjangkau →
-         pakai state wa.json seperti biasa */
+      const bridgeOk = !!(brR && brR.ok);
+      /* bridge terjangkau → status akhir dari bridge; bridge dikonfigurasi tapi
+         tak terjangkau → 'putus' (jangan percaya state wa.json yang bisa basi);
+         bridge tak dikonfigurasi → pakai state wa.json seperti biasa */
       const status = br
         ? (loginBridge ? 'login' : (st.status === 'login' ? 'reconnect' : st.status))
-        : st.status;
+        : ((p.wa_bridge_url && !bridgeOk) ? 'putus' : st.status);
       const no = (br && br.no) || st.no || '';
       const badge = $('#wa-status');
-      const label = { logout: 'Belum login', menunggu_scan: 'Menunggu scan', meminta_kode: 'Meminta kode…', kode_aktif: 'Kode aktif', login: 'Terhubung', reconnect: 'Menyambung ulang…' };
+      const label = { logout: 'Belum login', menunggu_scan: 'Menunggu scan', meminta_kode: 'Meminta kode…', kode_aktif: 'Kode aktif', login: 'Terhubung', reconnect: 'Menyambung ulang…', putus: 'Bridge mati' };
       if (badge) {
         badge.textContent = label[status] || status || '-';
         badge.className = 'badge ' + (status === 'login' ? 'lunas'
@@ -11444,8 +11451,12 @@ async function pagePengaturan() {
         const box = cv.closest('.wa-qr-box');
         const hint = $('#wa-qr-hint');
         const scanHint = $('#wa-scan-hint');
-        /* QR (dan petunjuk Scan QR) hanya muncul saat WA belum terhubung */
-        if (status === 'login') {
+        /* QR hanya disembunyikan kalau WA benar-benar terhubung: bridge menjawab
+           & login — bridge mati/belum login → QR (atau placeholder-nya) tampil,
+           sehingga "Cek Status Bridge" selalu bisa memunculkan QR bila perlu;
+           bridge tak dikonfigurasi → percaya state wa.json */
+        const terhubung = br ? loginBridge : (!p.wa_bridge_url && st.status === 'login');
+        if (terhubung) {
           if (box) box.hidden = true;
           if (scanHint) scanHint.hidden = true;
         } else {
@@ -11473,7 +11484,12 @@ async function pagePengaturan() {
             if (hint) { hint.hidden = false; hint.textContent = 'Bridge sedang menyambung ulang ke WhatsApp — tunggu beberapa detik, lalu tekan Cek Status Bridge.'; }
           } else {
             cv.innerHTML = '<div class="wa-qr-ph">Menunggu QR<br>dari bridge…</div>';
-            if (hint) { hint.hidden = false; hint.textContent = 'Menunggu QR dari bridge — bridge mengirim lewat POST api.php?p=wa.'; }
+            if (hint) {
+              hint.hidden = false;
+              hint.textContent = (brR && brR.ok)
+                ? 'Menunggu QR dari bridge — bridge mengirim lewat POST api.php?p=wa.'
+                : 'Bridge tidak terhubung — nyalakan bot (folder bot: run.bat / start.bat) lalu tekan Cek Status Bridge.';
+            }
           }
         }
       }
@@ -11525,7 +11541,7 @@ async function pagePengaturan() {
     const d = r.data || {};
     const login = !!d.login;
     wbSetAktif(login, login ? ('Aktif' + (d.no ? ' · ' + d.no : '')) : 'Tidak Aktif');
-    await muatWa();                              /* segarkan badge + area QR dari status bridge */
+    await muatWa(true);                           /* segarkan badge + paksa QR tampil diperbarui */
     if (!senyap) {
       if (r.ok && login) {
         let t = 'Bridge aktif — WA terhubung' + (d.no ? ' (' + d.no + ')' : '');
