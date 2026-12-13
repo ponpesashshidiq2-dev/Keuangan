@@ -2069,7 +2069,8 @@ if ($p === 'wa') {
         /* NYALAKAN BOT DARI PANEL: mode 'run' = powershell run.ps1 tersembunyi
            (menyalakan bot + pemantau auto-restart tiap 15 dtk), 'start' =
            jendela console baru utk start.bat (QR/console tampil, auto-restart 5 dtk).
-           proc_open memakai descriptor FILE (NUL/log) — TANPA pipe, sehingga
+           proc_open memakai descriptor FILE (stdout/stderr ke launch.log, tanpa
+           device NUL yang pernah gagal intermiten) — TANPA pipe, sehingga
            panggilan langsung kembali walau bot jalan terus-menerus; tanpa
            proc_close supaya anak tak pernah ditunggu/dibunuh PHP. */
         if ($actW === 'start-bot') {
@@ -2101,7 +2102,7 @@ if ($p === 'wa') {
             }
             $log = __DIR__ . '/bot/log/launch.log';
             if (!is_dir(dirname($log))) { @mkdir(dirname($log), 0777, true); }
-            $desc = [0 => ['file', 'NUL', 'r'], 1 => ['file', $log, 'a'], 2 => ['file', $log, 'a']];
+            @file_put_contents($log, '', FILE_APPEND);   /* pastikan file ada sebelum dibuka */
             if ($mode === 'run') {
                 $cmd = ['powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass',
                         '-WindowStyle', 'Hidden', '-File', __DIR__ . '/bot/run.ps1'];
@@ -2111,22 +2112,23 @@ if ($p === 'wa') {
                 $bat = __DIR__ . '/bot/start.bat';
                 $cmd = ['powershell', '-NoProfile', '-Command', "Start-Process -FilePath '$bat'"];
             }
-            $h = @proc_open($cmd, $desc, $pipes);
-            if (!is_resource($h)) {
-                /* gagal sesaat (mis. file sedang dipegang / CreateProcess ditolak AV):
-                   catat penyebab aslinya, jeda sebentar, coba sekali lagi */
-                $e1 = error_get_last();
-                @file_put_contents($log, '[' . date('c') . '] spawn ' . $mode . ' GAGAL (percobaan 1): '
-                    . (isset($e1['message']) ? $e1['message'] : 'proc_open tanpa pesan') . "\n", FILE_APPEND);
-                usleep(500000);
-                $desc = [0 => ['file', 'NUL', 'r'], 1 => ['file', $log, 'a'], 2 => ['file', $log, 'a']];
+            /* Descriptor HANYA stdout/stderr ke launch.log — TANPA 'NUL' (pembukaan
+               device NUL pernah gagal intermiten 'No such file or directory' di
+               konteks web); stdin diwariskan (tak dibutuhkan powershell/bot).
+               Sampai 3 percobaan dengan descriptor segar tiap kali. */
+            $h = false;
+            $gagal = 'proc_open tanpa pesan';
+            for ($coba = 1; $coba <= 3; $coba++) {
+                $desc = [1 => ['file', $log, 'a'], 2 => ['file', $log, 'a']];
                 $h = @proc_open($cmd, $desc, $pipes);
+                if (is_resource($h)) { break; }
+                $e = error_get_last();
+                $gagal = isset($e['message']) ? $e['message'] : $gagal;
+                @file_put_contents($log, '[' . date('c') . '] spawn ' . $mode . ' GAGAL (percobaan ' . $coba . '): ' . $gagal . "\n", FILE_APPEND);
+                if ($coba < 3) { usleep(800000); }
             }
             if (!is_resource($h)) {
-                $e2 = error_get_last();
-                $detail = isset($e2['message']) ? $e2['message'] : 'lihat bot/log/launch.log';
-                @file_put_contents($log, '[' . date('c') . '] spawn ' . $mode . ' GAGAL (percobaan 2): ' . $detail . "\n", FILE_APPEND);
-                fail('Gagal menjalankan bot (' . $mode . ') — ' . $detail);
+                fail('Gagal menjalankan bot (' . $mode . ') — ' . $gagal);
             }
             @file_put_contents($log, '[' . date('c') . '] spawn ' . $mode . ' OK' . "\n", FILE_APPEND);
             out(['ok' => true, 'mode' => $mode, 'pesan' => $mode === 'run'
