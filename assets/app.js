@@ -11457,29 +11457,33 @@ async function pagePengaturan() {
       ].filter(Boolean).join(' • ');
       const cv = $('#wa-qr');
       if (cv) {
+        const box = cv.closest('.wa-qr-box');
         const hint = $('#wa-qr-hint');
         if (status === 'login') {
-          /* sudah login lewat bridge — jangan tampilkan QR/usulan scan lagi */
-          cv.innerHTML = '<div class="wa-qr-ph">Terhubung<br>tidak perlu scan</div>';
-          if (hint) { hint.hidden = false; hint.textContent = 'Bot sudah terhubung ke WhatsApp — tidak perlu scan QR.'; }
-        } else if (status === 'reconnect') {
-          /* bridge bilang bot belum login padahal terakhir login — biasanya
-             bot baru restart / koneksi WA terputus sesaat, tunggu dulu */
-          cv.innerHTML = '<div class="wa-qr-ph">Menyambung<br>ulang…</div>';
-          if (hint) { hint.hidden = false; hint.textContent = 'Bot sedang menyambung ulang ke WhatsApp — tunggu beberapa detik, lalu tekan Cek Status Bridge.'; }
-        } else if (st.qr) {
-          if (hint) { hint.hidden = false; hint.textContent = 'Scan QR ini dari HP: WhatsApp → Perangkat tertaut → Tautkan perangkat.'; }
-          cv.innerHTML = '';
-          if (window.QRCode) {
-            try {
-              new QRCode(cv, { text: String(st.qr), width: 240, height: 240, colorDark: '#0f172a', colorLight: '#ffffff', correctLevel: QRCode.CorrectLevel.M });
-            } catch (e) { cv.innerHTML = '<div class="wa-qr-ph">QR tidak<br>bisa dirender</div>'; }
-          } else {
-            cv.innerHTML = '<div class="wa-qr-ph">Pustaka QR<br>tidak termuat</div>';
-          }
+          /* sudah connect — sembunyikan area QR (tidak perlu scan) */
+          if (box) box.hidden = true;
         } else {
-          cv.innerHTML = '<div class="wa-qr-ph">Menunggu QR<br>dari bot…</div>';
-          if (hint) { hint.hidden = false; hint.textContent = 'Menunggu QR dari bot — bot mengirim lewat POST api.php?p=wa.'; }
+          /* belum connect (hasil cek status bridge) — tampilkan QR */
+          if (box) box.hidden = false;
+          if (st.qr) {
+            if (hint) { hint.hidden = false; hint.textContent = 'Scan QR ini dari HP: WhatsApp → Perangkat tertaut → Tautkan perangkat.'; }
+            cv.innerHTML = '';
+            if (window.QRCode) {
+              try {
+                new QRCode(cv, { text: String(st.qr), width: 240, height: 240, colorDark: '#0f172a', colorLight: '#ffffff', correctLevel: QRCode.CorrectLevel.M });
+              } catch (e) { cv.innerHTML = '<div class="wa-qr-ph">QR tidak<br>bisa dirender</div>'; }
+            } else {
+              cv.innerHTML = '<div class="wa-qr-ph">Pustaka QR<br>tidak termuat</div>';
+            }
+          } else if (status === 'reconnect') {
+            /* bridge bilang bot belum login padahal terakhir login — biasanya
+               bot baru restart / koneksi WA terputus sesaat, tunggu dulu */
+            cv.innerHTML = '<div class="wa-qr-ph">Menyambung<br>ulang…</div>';
+            if (hint) { hint.hidden = false; hint.textContent = 'Bot sedang menyambung ulang ke WhatsApp — tunggu beberapa detik, lalu tekan Cek Status Bridge.'; }
+          } else {
+            cv.innerHTML = '<div class="wa-qr-ph">Menunggu QR<br>dari bot…</div>';
+            if (hint) { hint.hidden = false; hint.textContent = 'Menunggu QR dari bot — bot mengirim lewat POST api.php?p=wa.'; }
+          }
         }
       }
     } catch (e) { toast(e.message, 'error'); }
