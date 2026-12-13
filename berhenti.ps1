@@ -3,6 +3,19 @@ $API_PORT = 8099
 $BOT_PORT = 3210
 $mati = 0
 
+# PEMANTAU auto-restart dimatikan PERTAMA kali - kalau tidak, bot yang barusan
+# dimatikan langsung dinyalakan lagi oleh bot\run.ps1 / jendela bot\start.bat
+Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -ErrorAction SilentlyContinue |
+    Where-Object { $_.CommandLine -like '*run.ps1*' } | ForEach-Object {
+        Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue
+        Write-Host "[bot] pemantau auto-restart run.ps1 (pid $($_.ProcessId)) dimatikan"; $mati++
+    }
+Get-CimInstance Win32_Process -Filter "Name='cmd.exe'" -ErrorAction SilentlyContinue |
+    Where-Object { $_.CommandLine -like '*start.bat*' } | ForEach-Object {
+        Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue
+        Write-Host "[bot] jendela start.bat (pid $($_.ProcessId)) dimatikan"; $mati++
+    }
+
 # proses node index.js (bot) - matikan walau port-nya belum sempat terbuka
 Get-CimInstance Win32_Process -Filter "Name='node.exe'" -ErrorAction SilentlyContinue |
     Where-Object { $_.CommandLine -like '*index.js*' } | ForEach-Object {
