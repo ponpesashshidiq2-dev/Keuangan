@@ -523,7 +523,8 @@ function auth_publik(string $p, string $method, ?string $act, array $body): bool
        bila file lokal sudah dipangkas, server mengambilnya lagi dari Google Drive */
     if ($p === 'aset' && $method === 'GET') { return true; }
     if ($p === 'wa') {
-        if ($method === 'POST' && (string)($body['act'] ?? '') === 'rekap') { return false; }  // antre rekap = admin
+        /* antre rekap & tes kirim = admin (nomor bebas tidak boleh dari luar) */
+        if ($method === 'POST' && in_array((string)($body['act'] ?? ''), ['rekap', 'tes-kirim'], true)) { return false; }
         if ($method === 'GET' && $act === 'bridge') { return false; }                         // pakai key bridge
         return true;
     }
@@ -2075,6 +2076,37 @@ if ($p === 'wa') {
         }
         db_save($db);
         out(['ok' => true, 'dibuat' => $dibuat, 'dilewati' => $lewat], 201);
+    }
+
+    /* ---------- TES KIRIM: pesan percobaan ke nomor manual (bukti WA bisa kirim) ----------
+       Nomor diinput bebas di panel (mis. 0838…) — diverifikasi panjangnya, lalu diantre
+       seperti pesan biasa sehingga bot mengirimnya lewat loop antrean. */
+    if ($method === 'POST' && (string)($body['act'] ?? '') === 'tes-kirim') {
+        $hp = wa_format_hp((string)($body['no_hp'] ?? ''));
+        if ($hp === '') { fail('Nomor WhatsApp penerima wajib diisi'); }
+        if (strlen($hp) < 10 || strlen($hp) > 15) { fail('Nomor telepon tidak valid (mis. 083875654948)'); }
+        $pesan = trim((string)($body['pesan'] ?? ''));
+        if ($pesan === '') {
+            $pesan = 'Tes kirim dari aplikasi Keuangan — ' . date('d-m-Y H:i')
+                   . '. Pesan ini membuktikan WhatsApp sudah terhubung dan bisa mengirim.';
+        }
+        $item = [
+            'id'        => uid($db, 'antre'),
+            'tipe'      => 'tes',
+            'ref'       => '',
+            'no_bkm'    => '',
+            'nama'      => 'Tes kirim',
+            'no_hp'     => $hp,
+            'pesan'     => $pesan,
+            'gambar'    => '',
+            'status'    => 'antre',
+            'percobaan' => 0,
+            'dibuat'    => date('c'),
+        ];
+        $db['antre_wa'][] = $item;
+        wa_log($db, 'dibuat', $item, 'Tes kirim pesan');
+        db_save($db);
+        out(['ok' => true, 'id' => $item['id'], 'no_hp' => $hp, 'pesan' => $pesan], 201);
     }
 
     if ($method === 'GET') {

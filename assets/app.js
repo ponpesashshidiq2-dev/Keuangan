@@ -10968,6 +10968,7 @@ async function pageKwitansi() {
   /* --- riwayat --- */
   const muatRiwayat = async () => {
     const box = $('#k-riwayat-body');
+    const dTipe = { surat: 'Surat', akun: 'Akun', rekap: 'Rekap', gaji: 'Slip gaji', kas: 'Info kas', tes: 'Tes kirim', kwitansi: 'Kwitansi' };
     try {
       const r = await API.get('/api/kwitansi?act=riwayat');
       const rl = Array.isArray(r.list) ? r.list : [];
@@ -10975,7 +10976,7 @@ async function pageKwitansi() {
         <thead><tr><th>Dibuat</th><th>Dokumen</th><th>Nama</th><th>No HP</th><th>Status</th><th>Catatan</th><th></th></tr></thead>
         <tbody>${rl.map(a => `<tr>
           <td class="nowrap">${a.dibuat ? tglLabel(String(a.dibuat).slice(0, 10)) : '-'} <span class="muted">${String(a.dibuat || '').slice(11, 16)}</span></td>
-          <td class="nowrap"><span class="badge ${a.tipe === 'surat' ? 'sebagian' : 'lunas'}">${a.tipe === 'surat' ? 'Surat' : a.tipe === 'akun' ? 'Akun' : 'Kwitansi'}</span><br><strong>${esc(a.ref || a.no_bkm || '-')}</strong></td>
+          <td class="nowrap"><span class="badge ${a.tipe === 'surat' ? 'sebagian' : 'lunas'}">${esc(dTipe[a.tipe] || 'Kwitansi')}</span><br><strong>${esc(a.ref || a.no_bkm || (a.tipe === 'tes' ? a.no_hp || '-' : '-'))}</strong></td>
           <td>${esc(a.nama)}</td>
           <td class="nowrap">${esc(a.no_hp)}</td>
           <td><span class="badge ${a.status === 'terkirim' ? 'lunas' : a.status === 'gagal' ? 'belum' : 'sebagian'}">${esc(a.status || '-')}</span></td>
@@ -11190,12 +11191,23 @@ async function pagePengaturan() {
           <span id="wk-label">WA Otomatis Pengeluaran Akun Khusus: <strong>—</strong></span>
         </div>
         <p class="hint" style="margin:4px 0 12px">Saat <strong>AKTIF</strong>, setiap kas keluar dengan sumber dana <strong>uang saku / tabungan / tagihan lain</strong> otomatis mengantre pesan info (nama, nominal, sisa saldo) ke WA wali santri — nomor dari Data Santri. Sakelar ini berlaku untuk entry, edit &amp; pembagian massal.</p>
+        <div class="field" style="max-width:420px;margin:0 0 10px">
+          <label>Nomor tujuan Tes Koneksi — pesan percobaan dikirim sungguhan lewat WA Bridge</label>
+          <input id="wb-tes-no" placeholder="083875654948" value="083875654948" inputmode="tel" autocomplete="tel">
+        </div>
         <div class="flex" style="gap:8px;flex-wrap:wrap">
           <button class="btn" id="wb-cek">🔍 Cek Status Bridge</button>
-          <button class="btn" id="wb-tes">⚡ Tes Koneksi</button>
+          <button class="btn" id="wb-tes">⚡ Tes Koneksi (Kirim Pesan)</button>
           <button class="btn btn-primary" id="wb-rekap-pilih">📤 Tes Kirim Rekap (Pilih Santri)</button>
           <button class="btn btn-success" id="wb-rekap-semua">📣 Kirim Rekap Sekarang (Semua)</button>
+          <button class="btn btn-danger" id="wa-logout">⏏️ Logout WhatsApp</button>
         </div>
+        <div class="wa-qr-box" style="margin-top:14px">
+          <p class="hint" id="wa-scan-hint" style="color:#b45309;font-weight:600;margin:0 0 8px" hidden>Belum terhubung — scan QR di bawah dari WhatsApp di HP admin.</p>
+          <div id="wa-qr" class="wa-qr-cv"><div class="wa-qr-ph">Menunggu QR<br>dari bridge…</div></div>
+          <p class="hint" id="wa-qr-hint" style="margin:8px 0 0" hidden>Menunggu QR dari bridge…</p>
+        </div>
+        <p class="hint muted" id="wa-updated" style="margin-top:8px"></p>
         <div class="wb-antrian">
           <div style="flex:1;min-width:260px">
             <div style="font-size:13.5px">Status Antrian Pengiriman: <span id="wb-antri-txt">memuat…</span></div>
@@ -11209,22 +11221,6 @@ async function pagePengaturan() {
             <div style="font-size:13.5px"><strong>📜 Log Antre Terakhir</strong> <span class="hint" id="wb-log-judul" style="font-weight:400"></span></div>
             <p class="hint" id="wb-antri-log" style="margin:4px 0 0;white-space:pre-line">Belum ada peristiwa.</p>
           </div>
-        </div>
-      </div>
-      <div class="card-pad" style="border-top:1px solid var(--border);padding-bottom:0"><strong>🔑 Login / QR WhatsApp</strong></div>
-      <div class="card-pad wa-login">
-        <div class="wa-qr-box">
-          <div id="wa-qr" class="wa-qr-cv"><div class="wa-qr-ph">Menunggu QR<br>dari bridge…</div></div>
-          <p class="hint" id="wa-qr-hint" style="text-align:center;margin:8px 0 0" hidden>Menunggu QR dari bridge…</p>
-        </div>
-        <div class="wa-side">
-          <div class="flex" style="gap:8px;flex-wrap:wrap">
-            <button class="btn" id="wa-refresh">🔄 Muat Status</button>
-            <button class="btn btn-danger" id="wa-logout">⏏️ Keluar</button>
-          </div>
-          <p class="hint" id="wa-scan-hint" hidden><strong>Scan QR:</strong> buka WhatsApp di HP → <strong>Perangkat tertaut → Tautkan perangkat</strong>, lalu scan QR di kotak kiri.</p>
-          <p class="hint">WA Bridge (Baileys) mengirim QR/status ke <code>POST api.php?p=wa</code> — QR tampil di kotak ini hanya saat WA belum terhubung.</p>
-          <p class="hint muted" id="wa-updated"></p>
         </div>
       </div>
     </div>
@@ -11491,7 +11487,6 @@ async function pagePengaturan() {
     if (!$('#wa-qr')) { clearInterval(window.__waPoll); window.__waPoll = null; return; }
     muatWa();
   }, 10000);
-  $('#wa-refresh').onclick = muatWa;
   $('#wa-logout').onclick = async () => {
     try { await API.post('/api/wa', { act: 'logout' }); toast('Sesi WhatsApp direset'); muatWa(); }
     catch (e) { toast(e.message, 'error'); }
@@ -11561,9 +11556,27 @@ async function pagePengaturan() {
     const b = $('#wb-tes'); b.disabled = true;
     try {
       await wbSimpan();
+      /* 1) bridge harus terjangkau dulu */
       const r = await API.get('/api/wa?act=bridge');
-      if (r.ok) toast('Bridge terhubung — HTTP ' + r.http + ', ' + r.rtt_ms + ' ms' + (r.data && r.data.login ? ' (WA terhubung)' : ''));
-      else toast('Gagal: ' + (r.error || ('HTTP ' + r.http)) + (r.teks ? ' — ' + r.teks : ''), 'error');
+      if (!r.ok) {
+        toast('Bridge tidak terhubung: ' + (r.error || ('HTTP ' + r.http)) + (r.teks ? ' — ' + r.teks : ''), 'error');
+        return;
+      }
+      /* 2) WA harus sudah login — kalau belum, arahkan scan QR */
+      if (!(r.data && r.data.login)) {
+        toast('Bridge terhubung tapi WA belum terhubung — scan QR dulu', 'error');
+        const box = document.querySelector('.wa-qr-box');
+        if (box && !box.hidden) box.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        return;
+      }
+      /* 3) kirim pesan percobaan ke nomor manual */
+      const no = ($('#wb-tes-no') ? $('#wb-tes-no').value : '').trim();
+      if (!no) return toast('Isi nomor tujuan tes dulu', 'error');
+      const k = await API.post('/api/wa', { act: 'tes-kirim', no_hp: no });
+      toast('Pesan tes diantre ke ' + (k.no_hp || no) + ' — tunggu ±5 detik, pantau "Log Antre Terakhir" di bawah');
+      wbAntrian();
+      setTimeout(() => { if ($('#wb-antri-txt')) wbAntrian(); }, 6000);
+      setTimeout(() => { if ($('#wb-antri-txt')) wbAntrian(); }, 13000);
     } catch (e) { toast(e.message, 'error'); }
     finally { b.disabled = false; }
   };
@@ -11595,8 +11608,9 @@ async function pagePengaturan() {
         ? '<strong>Antrian: ' + n + ' Pesan</strong> (' + (r.antre || 0) + ' antre, ' + (r.proses || 0) + ' proses)'
         : '<strong>Antrian Kosong (0 Pesan)</strong>';
       const sub = $('#wb-antri-sub');
+      const nmTipe = { surat: 'Surat ', rekap: 'Rekap ', akun: 'Akun ', kas: 'Info kas ', gaji: 'Slip gaji ', tes: 'Tes ' };
       if (sub) sub.textContent = n
-        ? (r.pending || []).map(x => (x.tipe === 'surat' ? 'Surat ' : x.tipe === 'rekap' ? 'Rekap ' : x.tipe === 'akun' ? 'Akun ' : 'Kwitansi ') + (x.ref || '-') + ' → ' + x.no_hp + ' (' + x.status + ')').join(' · ')
+        ? (r.pending || []).map(x => (nmTipe[x.tipe] || 'Kwitansi ') + (x.ref || (x.tipe === 'tes' ? '' : '-')) + ' → ' + x.no_hp + ' (' + x.status + ')').join(' · ')
         : 'Tidak ada pesan dalam antrian pengiriman.';
       const bBatal = $('#wb-antri-batal');
       if (bBatal) bBatal.disabled = !n;
@@ -11610,7 +11624,7 @@ async function pagePengaturan() {
                       gagal: '✖ gagal', diulang: '🔁 diulang', dipulihkan: '♻ dipulihkan',
                       dibatal: '🚫 dibatal', dihapus: '🗑 dihapus' };
         const tip = { kas: 'Info kas', rekap: 'Rekap', akun: 'Akun', gaji: 'Slip gaji',
-                      surat: 'Surat', kwitansi: 'Kwitansi', semua: '' };
+                      surat: 'Surat', kwitansi: 'Kwitansi', tes: 'Tes kirim', semua: '' };
         lg.innerHTML = arr.length
           ? arr.map(x => {
               const jam  = String(x.waktu || '').replace('T', ' ').slice(5, 16);
