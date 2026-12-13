@@ -11174,7 +11174,7 @@ async function pagePengaturan() {
       <div class="card-head"><h3>🔗 Koneksi WhatsApp</h3><span class="badge belum" id="wa-status">…</span></div>
       <div class="card-pad">
         <p class="hint" style="margin-top:0">Bot WA (folder <code>bot/</code>) mengirim laporan &amp; rekap tagihan ke WhatsApp wali.<br>
-          Jalankan bot: dobel-klik <code>bot/run.bat</code> (latar belakang, auto-restart) atau <code>bot/start.bat</code> (depan).<br>
+          Jalankan bot: dobel-klik <code>bot/run.bat</code> (latar belakang, auto-restart) atau <code>bot/start.bat</code> (depan); di hosting lewat cPanel → Setup Node.js App.<br>
           Status &amp; QR dibaca langsung dari file — tanpa pengaturan apa pun di sini.</p>
         <div class="wb-baris">
           <span class="wb-switch" id="wb-switch"></span>
@@ -11215,6 +11215,14 @@ async function pagePengaturan() {
             <div style="font-size:13.5px"><strong>📜 Log Antre Terakhir</strong> <span class="hint" id="wb-log-judul" style="font-weight:400"></span></div>
             <p class="hint" id="wb-antri-log" style="margin:4px 0 0;white-space:pre-line">Belum ada peristiwa.</p>
           </div>
+        </div>
+        <div class="field mt" style="max-width:640px">
+          <label>Kunci sinkron — untuk bot cadangan di komputer lain (kolom <code>sync_key</code> di <code>bot/config.json</code>)</label>
+          <div class="flex" style="gap:8px">
+            <input id="wa-sync-key" readonly value="" placeholder="otomatis dibuat — muat ulang status bila kosong" style="flex:1;font-family:monospace" autocomplete="off">
+            <button class="btn" id="wa-sync-copy" type="button">📋 Salin</button>
+          </div>
+          <span class="hint">Agar QR bot di komputer lokal tampil di panel hosting: isi <code>sync_url</code> (alamat <code>api.php</code> hosting) + <code>sync_key</code> ini pada <code>bot/config.json</code> di komputer lokal, lalu jalankan bot. Server menolak sinkron selama bot hosting masih heartbeat segar — panel selalu menampilkan bot yang lebih dulu aktif (tak ada QR bolak-balik).</span>
         </div>
       </div>
     </div>
@@ -11409,6 +11417,9 @@ async function pagePengaturan() {
     window.__waMemuat = true;
     try {
       const st = await API.get('/api/wa');
+      /* kunci sinkron bot cadangan — hanya admin menerima sync_key dari server */
+      const skIn = $('#wa-sync-key');
+      if (skIn && st.sync_key && skIn.value !== st.sync_key) skIn.value = st.sync_key;
       /* heartbeat bot tiap 30 dtk — bila basi (>90 dtk) bot dianggap mati,
          status 'login' lama jangan dipercaya (QR disembunyikan keliru) */
       const umur = st.waktu ? (Date.now() - Date.parse(st.waktu)) : NaN;
@@ -11494,6 +11505,17 @@ async function pagePengaturan() {
   $('#wa-logout').onclick = async () => {
     try { await API.post('/api/wa', { act: 'logout' }); toast('Sesi WhatsApp direset'); muatWa(); }
     catch (e) { toast(e.message, 'error'); }
+  };
+  /* salin kunci sinkron (untuk bot cadangan di komputer lain) */
+  const skSalin = $('#wa-sync-copy');
+  if (skSalin) skSalin.onclick = async () => {
+    const v = ($('#wa-sync-key') || {}).value || '';
+    if (!v) return toast('Kunci belum tersedia — tekan 🔍 Muat Ulang Status', 'error');
+    try { await navigator.clipboard.writeText(v); toast('Kunci sinkron disalin — tempel di bot/config.json (sync_key)'); }
+    catch (e) {
+      const i = $('#wa-sync-key');
+      if (i) { i.focus(); i.select(); try { document.execCommand('copy'); toast('Kunci sinkron disalin'); } catch (e2) { toast('Gagal menyalin — blok kolom lalu Ctrl+C', 'error'); } }
+    }
   };
 
   /* --- WhatsApp: status bot (data/wa.json) + rekap + status antrian --- */

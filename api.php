@@ -523,8 +523,10 @@ function auth_publik(string $p, string $method, ?string $act, array $body): bool
        bila file lokal sudah dipangkas, server mengambilnya lagi dari Google Drive */
     if ($p === 'aset' && $method === 'GET') { return true; }
     if ($p === 'wa') {
-        /* antre rekap, tes kirim & logout = admin (nomor bebas tidak boleh dari luar) */
-        if ($method === 'POST') { return false; }
+        /* act=sync = bot cadangan (komputer lokal) mengirim state QR/status ke
+           hosting — otentikasi memakai KUNCI SINKRON, dicek di handler */
+        if ($method === 'POST') { return in_array((string)($body['act'] ?? ''), ['sync'], true); }
+        /* act lain (logout, start-bot, rekap, tes-kirim) = admin (nomor bebas tidak boleh dari luar) */
         return true;
     }
     if ($p === 'kwitansi') {
@@ -1912,8 +1914,14 @@ function bukti_hapus(array $db, string $path): void {
 /* =========================================================
  * LOGIN WHATSAPP BOT — state QR & status (data/wa.json)
  * Bot Node (folder bot/) MENULIS data/wa.json langsung (status, qr, heartbeat
- * tiap 30 detik) — tanpa server bridge. API di bawah hanya membaca state:
- *   GET  p=wa        -> state utk panel Pengaturan (qr disensor tanpa sesi)
+ * tiap 30 detik) — tanpa server bridge. API di bawah:
+ *   GET  p=wa        -> state utk panel Pengaturan (qr disensor tanpa sesi;
+ *                       admin juga menerima sync_key — kunci utk bot cadangan)
+ *   POST p=wa {act:"sync", key, state} -> bot CADANGAN di mesin lain menyinkronkan
+ *        state QR/heartbeat ke wa.json server ini (publik + kunci sinkron);
+ *        ditolak (ok:false bot_lain_aktif) bila di sana ada bot lain dgn
+ *        heartbeat segar — panel selalu menampilkan bot yang lebih dulu aktif;
+ *        balasan memuat perintah tertunda (mis. logout) bila sync diterima
  *   POST p=wa {act:"logout"} -> tulis file perintah logout utk bot + reset state
  *   POST p=wa {act:"start-bot", mode:"run"|"start"} -> jalankan bot dari panel:
  *        run = bot/run.ps1 tersembunyi (pemantau auto-restart), start = jendela
@@ -2056,11 +2064,98 @@ if ($p === 'wa') {
         if (!$SESI) {
             if (auth_token_request() !== '') { fail('Sesi habis — masuk lagi', 401); }
             $state['qr'] = '';
+        } else {
+            /* kunci sinkron bot cadangan — dibuat sekali saat admin pertama buka,
+               disimpan di pengaturan.wa_sync_key (ikut backup/restore) */
+            if ((string)($db['pengaturan']['wa_sync_key'] ?? '') === '') {
+                $db['pengaturan']['wa_sync_key'] = bin2hex(random_bytes(20));
+                db_save($db);
+            }
+            $state['sync_key'] = (string)$db['pengaturan']['wa_sync_key'];
         }
         out($state);
     }
     if ($method === 'POST') {
         $actW = (string)($body['act'] ?? '');
+
+        /* ---------- SINKRON DARI BOT CADANGAN (mesin lain, mis. PC lokal) ----------
+           Panel hosting membaca data/wa.json di SERVER INI — bot cadangan tidak
+           menulis file itu secara langsung, jadi state (QR/heartbeat) dikirim lewat
+           endpoint ini. Aturan pengambil-alihan: bila file sudah punya heartbeat
+           segar (<90 dtk) dari bot LAIN (bot_id berbeda), permintaan DITOLAK —
+           panel tetap menampilkan bot yang lebih dulu aktif, tanpa bolak-balik
+           bila dua bot jalan bersamaan. Heartbeat basi / bot_id sama -> diterima. */
+        if ($actW === 'sync') {
+            $kunciKirim = trim((string)($body['key'] ?? ''));
+            $kunciBenar = (string)($db['pengaturan']['wa_sync_key'] ?? '');
+            if ($kunciBenar === '' || $kunciKirim === '' || !hash_equals($kunciBenar, $kunciKirim)) {
+                fail('Kunci sinkron tidak cocok — salin dari Pengaturan → WhatsApp', 401);
+            }
+            $masuk = is_array($body['state'] ?? null) ? $body['state'] : [];
+            $filePer = __DIR__ . '/data/wa-perintah.json';
+
+            /* baca state lama dulu utk deteksi bot lain yang masih segar */
+            $lama = ['status' => 'logout', 'qr' => '', 'no' => '', 'antre' => false,
+                     'info' => '', 'api_err' => '', 'kirim' => '', 'waktu' => '',
+                     'diperbarui' => '', 'bot_id' => ''];
+            if (is_file($fileWa)) {
+                $isi = json_decode((string)@file_get_contents($fileWa), true);
+                if (is_array($isi)) { $lama = array_merge($lama, $isi); }
+            }
+            $botIdBaru = substr((string)($masuk['bot_id'] ?? ''), 0, 80);
+            $umurLama  = ((string)$lama['waktu'] !== '') ? strtotime((string)$lama['waktu']) : false;
+            $segar     = ($umurLama !== false && $umurLama > time() - 90);
+            if ($segar && (string)$lama['bot_id'] !== $botIdBaru) {
+                /* bot lain (mis. bot utama di hosting) masih hidup — jangan ditimpa */
+                out(['ok' => false, 'alasan' => 'bot_lain_aktif',
+                     'pesan' => 'Bot lain masih aktif di server tujuan — state tidak ditimpa']);
+            }
+
+            $waktu = (string)($masuk['waktu'] ?? '');
+            if (strtotime($waktu) === false) { $waktu = date('c'); }
+            $diperbarui = (string)($masuk['diperbarui'] ?? '');
+            if (strtotime($diperbarui) === false) { $diperbarui = date('c'); }
+            $baru = [
+                'status'     => in_array((string)($masuk['status'] ?? ''), ['logout', 'menunggu_scan', 'terputus', 'login'], true)
+                                    ? (string)$masuk['status'] : 'terputus',
+                'qr'         => substr((string)($masuk['qr'] ?? ''), 0, 4000),
+                'no'         => substr((string)($masuk['no'] ?? ''), 0, 40),
+                'antre'      => !empty($masuk['antre']),
+                'info'       => substr((string)($masuk['info'] ?? ''), 0, 400),
+                'api_err'    => substr((string)($masuk['api_err'] ?? ''), 0, 400),
+                'kirim'      => substr((string)($masuk['kirim'] ?? ''), 0, 400),
+                'waktu'      => $waktu,
+                'diperbarui' => $diperbarui,
+                'bot_id'     => $botIdBaru,
+            ];
+            if (!is_dir(dirname($fileWa))) { @mkdir(dirname($fileWa), 0777, true); }
+            $tmp = $fileWa . '.tmp';
+            $tulis = @file_put_contents($tmp, json_encode($baru, JSON_PRETTY_PRINT));
+            if ($tulis === false) { fail('Gagal menyimpan state WhatsApp (folder data tidak bisa ditulis)'); }
+            if (!@rename($tmp, $fileWa)) {
+                /* rename ditolak (file kebaca proses lain di Windows) — timpa langsung */
+                if (@file_put_contents($fileWa, json_encode($baru, JSON_PRETTY_PRINT)) === false) {
+                    @unlink($tmp);
+                    fail('Gagal menyimpan state WhatsApp (folder data tidak bisa ditulis)');
+                }
+                @unlink($tmp);
+            }
+
+            /* perintah panel (mis. logout) — DIKLAIM hanya saat sync diterima,
+               supaya bot cadangan yang jadi pengganti yang mengeksekusi */
+            $per = null;
+            if (is_file($filePer)) {
+                $baca = json_decode((string)@file_get_contents($filePer), true);
+                if (is_array($baca) && !empty($baca['aksi'])) {
+                    $per = $baca;
+                    @unlink($filePer);
+                }
+            }
+            $balas = ['ok' => true];
+            if ($per) { $balas['perintah'] = $per; }
+            out($balas);
+        }
+
         if ($actW === 'logout') {
             /* minta bot mematikan sesi WA: tulis file perintah (dibaca bot tiap
                beberapa detik) + reset state segera supaya panel langsung merespons */
@@ -2133,14 +2228,17 @@ if ($p === 'wa') {
                 if ($coba < 3) { usleep(800000); }
             }
             if (!is_resource($h)) {
-                fail('Gagal menjalankan bot (' . $mode . ') — ' . $gagal);
+                $saran = (strncasecmp(PHP_OS, 'WIN', 3) !== 0)
+                    ? ' — server ini (hosting Linux) tidak punya PowerShell: jalankan bot lewat cPanel → Setup Node.js App (folder bot), atau nyalakan dari komputer Windows lokal'
+                    : '';
+                fail('Gagal menjalankan bot (' . $mode . ') — ' . $gagal . $saran);
             }
             @file_put_contents($log, '[' . date('c') . '] spawn ' . $mode . ' OK' . "\n", FILE_APPEND);
             out(['ok' => true, 'mode' => $mode, 'pesan' => $mode === 'run'
                 ? 'Bot dijalankan di latar belakang (auto-restart) — status menyusul dalam beberapa detik'
                 : 'Jendela bot dibuka (mode depan) — QR/console tampil di jendela itu']);
         }
-        fail('act tidak dikenal (start-bot | rekap | tes-kirim | logout)');
+        fail('act tidak dikenal (sync | start-bot | rekap | tes-kirim | logout)');
     }
     fail('Method tidak diizinkan', 405);
 }

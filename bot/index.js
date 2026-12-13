@@ -15,6 +15,10 @@
  *   - Antrean kirim (kwitansi/surat/rekap/info kas/tes) -> bot mengambil lewat
  *     api.php?p=kwitansi&act=antre (token) tiap 5 detik, menandai selesai/gagal.
  *     Bot TIDAK menulis db.json sama sekali — semua lewat api.php.
+ *   - Mode CADANGAN (opsional): state ikut disinkronkan ke server lain lewat
+ *     POST p=wa {act:'sync'} (config.json: sync_url + sync_key dari
+ *     Pengaturan > WhatsApp) — QR bot ini tampil di panel mesin tujuan,
+ *     otomatis ditolak bila di sana ada bot lain yang masih segar.
  *
  * Kredensial WhatsApp ada di bot/sesi/ — jangan dibagikan.
  */
@@ -23,12 +27,21 @@ const { useMultiFileAuthState, DisconnectReason, fetchLatestBaileysVersion, fetc
 const pino = require('pino');
 const fs = require('fs');
 const path = require('path');
+const os = require('os');
 
 const KONFIG = (() => {
   try { return JSON.parse(fs.readFileSync(path.join(__dirname, 'config.json'), 'utf8')); }
   catch (e) { return {}; }
 })();
 const API = String(process.env.API_URL || KONFIG.api_url || '').replace(/\/+$/, '');
+/* mode CADANGAN: state QR/heartbeat ikut dikirim ke server LAIN (mis. panel
+   hosting) supaya QR bot lokal tampil di panel sana — isi bot/config.json:
+   { "sync_url": "https://domain.com/api.php", "sync_key": "dari Pengaturan > WhatsApp" } */
+const SYNC = String(process.env.SYNC_URL || KONFIG.sync_url || '').replace(/\/+$/, '');
+const SYNC_KEY = String(process.env.SYNC_KEY || KONFIG.sync_key || '');
+/* identitas proses ini — dipakai server menolak timpa-menimpa antar bot */
+const BOT_ID = os.hostname().replace(/[^\w.-]/g, '').slice(0, 32) + '-' + process.pid
+  + '-' + Math.random().toString(36).slice(2, 8);
 const SEKSI = path.join(__dirname, 'sesi');
 const FILE_WA = path.join(__dirname, '..', 'data', 'wa.json');
 const FILE_PERINTAH = path.join(__dirname, '..', 'data', 'wa-perintah.json');
@@ -50,6 +63,7 @@ const state = {
   kirim: '',          // peristiwa kirim terakhir
   waktu: '',          // heartbeat — panel anggap bot mati bila basi >90 dtk
   diperbarui: '',     // perubahan status terakhir
+  bot_id: BOT_ID,     // identitas proses — server pakai utk aturan bot_lain_aktif
 };
 /* tulis atomik (tmp + rename) supaya api.php tak pernah membaca JSON setengah jadi */
 function tulisWa() {
@@ -60,6 +74,7 @@ function tulisWa() {
     fs.writeFileSync(tmp, JSON.stringify(state, null, 2));
     fs.renameSync(tmp, FILE_WA);
   } catch (e) { console.error('[wa] gagal menulis data/wa.json: ' + e.message); }
+  tundaSync();          /* state terbaru juga dikirim ke server cadangan (bila diatur) */
 }
 function peristiwa(inf) {
   state.info = inf + ' • ' + new Date().toISOString();
@@ -72,6 +87,55 @@ function catatApiError(msg) {
   apiError = msg;
   state.api_err = msg;
   tulisWa();
+}
+
+/* ---------- sinkron state ke server CADANGAN (panel di mesin lain) ----------
+   Dipanggil otomatis dari tulisWa() (debounce 5 dtk) — mencakup heartbeat 30 dtk,
+   QR baru, login & peristiwa kirim. Server MENOLAK tulisan bila di sana ada bot
+   lain dengan heartbeat segar (balasan ok:false, alasan bot_lain_aktif) sehingga
+   QR/status di panel tujuan tidak bolak-balik saat dua bot jalan bersamaan;
+   bila bot tujuan mati (heartbeat basi), bot ini dianggap pengganti sah.
+   Sync yang diterima juga membawa PERINTAH panel (mis. logout) untuk dieksekusi. */
+let syncTimer = null;
+let syncTolak = false;        // status penolakan terakhir — log hanya saat berubah
+let syncPernah = false;
+let syncErrTerakhir = '';
+function tundaSync() {
+  if (!SYNC || !SYNC_KEY) return;
+  if (syncTimer) return;
+  syncTimer = setTimeout(() => { syncTimer = null; jalanSync(); }, 5000);
+}
+async function jalanSync() {
+  if (!SYNC || !SYNC_KEY) return;
+  let j;
+  try {
+    const r = await fetch(SYNC + '?p=wa', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ act: 'sync', key: SYNC_KEY, state })
+    });
+    const t = await r.text();
+    try { j = JSON.parse(t); }
+    catch (e) { throw new Error('Respons sync tidak valid: ' + t.slice(0, 120)); }
+    if (!r.ok) throw new Error((j && (j.error || j.pesan)) || ('HTTP ' + r.status));
+  } catch (e) {
+    const msg = String((e && e.message) || e).slice(0, 160);
+    if (msg !== syncErrTerakhir) { syncErrTerakhir = msg; console.error('[sinkron] gagal: ' + msg); }
+    return;
+  }
+  syncErrTerakhir = '';
+  if (j && j.ok === false) {
+    if (!syncTolak) {
+      syncTolak = true;
+      console.log('[sinkron] ditolak — bot lain masih aktif di server tujuan (state tidak ditimpa)');
+    }
+  } else {
+    if (syncTolak) { console.log('[sinkron] diterima — bot ini menjadi sumber state di server tujuan'); }
+    if (!syncPernah) { syncPernah = true; console.log('[sinkron] terhubung ke ' + SYNC); }
+    syncTolak = false;
+  }
+  const per = (j && j.perintah && j.perintah.aksi) ? j.perintah : null;
+  if (per) { eksekusiPerintah(per).catch((e) => console.error('[perintah] ' + e.message)); }
 }
 
 async function api(qs, body) {
@@ -194,18 +258,21 @@ function bacaPerintah() {
 async function prosesPerintah() {
   const per = bacaPerintah();
   if (!per) return;
-  if (per.aksi === 'logout') {
-    console.log('[perintah] logout diminta aplikasi — mengeluarkan sesi WhatsApp');
-    peristiwa('logout diminta dari panel');
-    try { if (sockAktif) await sockAktif.logout(); } catch (e) { console.error('[perintah] logout: ' + e.message); }
-    try { fs.rmSync(SEKSI, { recursive: true, force: true }); } catch (e) {}
-    try { fs.unlinkSync(FILE_PERINTAH); } catch (e) {}
-    state.status = 'logout'; state.qr = ''; state.no = '';
-    state.diperbarui = new Date().toISOString();
-    tulisWa();
-    if (timerMulai) clearTimeout(timerMulai);
-    timerMulai = setTimeout(() => { timerMulai = null; startDenganUlang(); }, 1500);
-  }
+  await eksekusiPerintah(per);
+}
+/* dieksekusi juga bila perintah datang lewat balasan sync (bot cadangan) */
+async function eksekusiPerintah(per) {
+  if (!per || per.aksi !== 'logout') return;
+  console.log('[perintah] logout diminta aplikasi — mengeluarkan sesi WhatsApp');
+  peristiwa('logout diminta dari panel');
+  try { if (sockAktif) await sockAktif.logout(); } catch (e) { console.error('[perintah] logout: ' + e.message); }
+  try { fs.rmSync(SEKSI, { recursive: true, force: true }); } catch (e) {}
+  try { fs.unlinkSync(FILE_PERINTAH); } catch (e) {}
+  state.status = 'logout'; state.qr = ''; state.no = '';
+  state.diperbarui = new Date().toISOString();
+  tulisWa();
+  if (timerMulai) clearTimeout(timerMulai);
+  timerMulai = setTimeout(() => { timerMulai = null; startDenganUlang(); }, 1500);
 }
 
 /* ---------- kirim kwitansi dari antrean (poll tiap 5 detik) ---------- */
@@ -570,6 +637,11 @@ if (!ambilKunciSesi()) {
 /* heartbeat panel (30 dtk) + pembaca perintah aplikasi (3 dtk) */
 setInterval(() => { state.antre = jalanAntre; tulisWa(); }, 30000);
 setInterval(() => { prosesPerintah().catch((e) => console.error('[perintah] ' + e.message)); }, 3000);
+if (SYNC && SYNC_KEY) {
+  console.log('[sinkron] mode cadangan aktif -> ' + SYNC + ' (state QR/heartbeat dikirim tiap perubahan)');
+} else if (SYNC || SYNC_KEY) {
+  console.error('[sinkron] sync_url / sync_key belum lengkap di config.json — sinkron NONAKTIF');
+}
 state.diperbarui = new Date().toISOString();
 tulisWa();
 startDenganUlang();
