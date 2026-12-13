@@ -1115,6 +1115,87 @@ function keranjangHapus() { try { localStorage.removeItem(KER_KEY); } catch (e) 
 function waWaliAktif() { try { return localStorage.getItem(WA_WALI_KEY) !== '0'; } catch (e) { return true; } }
 function waWaliSimpan(v) { try { localStorage.setItem(WA_WALI_KEY, v ? '1' : '0'); } catch (e) {} }
 
+/* ---------- template pesan otomatis (Pengaturan → WhatsApp) ----------
+   Kunci pengaturan: fmt_kwitansi / fmt_kas / fmt_rekap / fmt_surat — kosong = bawaan.
+   fmtPesan: ganti {kunci} dgn nilai map; nilai null menghapus baris placeholder
+   (dipakai bagian opsional, mis. {total} rekap saat semua tagihan lunas). */
+const pad11 = (t) => t + ' '.repeat(Math.max(0, 11 - t.length));
+const FMT_DEFAULT = {
+  kwitansi: [
+    'Assalamualaikum Wr. Wb. {nama}',
+    '',
+    'Terlampir kwitansi penerimaan No. {no_bkm} tanggal {tanggal} sebesar {nominal}:',
+    '{rincian}',
+    '',
+    'Santri: {nama}{kelas}',
+    '- {pesantren}',
+    'Pesan otomatis dari sistem keuangan pondok.'
+  ].join('\n'),
+  kas: [
+    '{judul}',
+    '',
+    pad11('Nama') + ': {nama}',
+    pad11('Tanggal') + ': {tanggal}',
+    pad11('Waktu') + ': {waktu}',
+    pad11('Keterangan') + ': {keterangan}',
+    pad11('Nominal') + ': {nominal}',
+    '',
+    pad11('Sisa Saldo') + ': {sisa}',
+    '',
+    'Jazakumullahukhoiron',
+    'Pesan ini tidak perlu dibalas'
+  ].join('\n'),
+  rekap: [
+    'Assalamualaikum Wr. Wb.',
+    'Rekap tagihan {nama}{kelas} per {tanggal}:',
+    '{rincian}',
+    '{total}',
+    'Terima kasih.',
+    '- {pesantren}'
+  ].join('\n'),
+  surat: [
+    'Assalamualaikum.',
+    '',
+    'Yth. Bapak/Ibu/Wali Ananda {nama}',
+    '',
+    'Berikut kami sampaikan tagihan administrasi yang harus dibayarkan (pembayaran paling lambat tanggal 5 setiap bulannya):',
+    '',
+    'Terlampir Surat Tagihan No. {nomor}{nominal}.',
+    '',
+    "Wassalamu'alaikum warahmatullahi wabarakatuh.",
+    '- {pesantren}'
+  ].join('\n')
+};
+function fmtPesan(tpl, map) {
+  let s = String(tpl || '');
+  for (const k in map) {
+    const v = map[k];
+    const ph = '{' + k + '}';
+    if (v === null || v === undefined) {
+      s = s.replace(new RegExp('[ \\t]*' + ph.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '[ \\t]*\\r?\\n?', 'g'), '');
+      continue;
+    }
+    s = s.split(ph).join(String(v));
+  }
+  return s;
+}
+/** Susun pesan kwitansi penerimaan (template fmt_kwitansi atau bawaan) —
+    dipakai auto-info kas masuk & tombol Kirim halaman Kwitansi. */
+function pesanKwitansiWa(it, set, namaFallback) {
+  const nama = String(it.nama || namaFallback || '');
+  const rincian = (it.items || []).map(i => '• ' + (i.label_tagihan || i.akun || 'Pembayaran') + ' — ' + fmt(i.nominal)).join('\n');
+  const tpl = String((set || {}).fmt_kwitansi || '').trim() || FMT_DEFAULT.kwitansi;
+  return fmtPesan(tpl, {
+    nama,
+    no_bkm: String(it.no_bkm || ''),
+    tanggal: tglLabel(it.tanggal),
+    nominal: fmt(it.nominal || 0),
+    rincian,
+    kelas: it.kelas ? ' • ' + it.kelas : '',
+    pesantren: String((set || {}).nama_pesantren || '')
+  });
+}
+
 /** Entry kas masuk sukses → antre info rincian + gambar kwitansi ke WA wali (No WA dari Data Santri) */
 async function kirimInfoWaWali(noBkm, namaFallback) {
   if (!noBkm || !waWaliAktif()) return;
@@ -1126,17 +1207,7 @@ async function kirimInfoWaWali(noBkm, namaFallback) {
     if (!hp) return toast('Info WA wali dilewati — belum ada No WA untuk santri ini (isi di Data Santri)');
     const set = await API.get('/api/pengaturan');
       const gambar = (await kwitansiCanvas(it, set)).toDataURL('image/png');
-    const rincian = (it.items || []).map(i => '• ' + (i.label_tagihan || i.akun || 'Pembayaran') + ' — ' + fmt(i.nominal)).join('\n');
-    const pesan = [
-      'Assalamualaikum Wr. Wb.' + (it.nama ? ' ' + it.nama : ''),
-      '',
-      'Terlampir kwitansi penerimaan No. ' + it.no_bkm + ' tanggal ' + tglLabel(it.tanggal) + ' sebesar ' + fmt(it.nominal) + ':',
-      rincian,
-      '',
-      'Santri: ' + (it.nama || '') + (it.kelas ? ' • ' + it.kelas : ''),
-      '- ' + (set.nama_pesantren || ''),
-      'Pesan otomatis dari sistem keuangan pondok.'
-    ].join('\n');
+    const pesan = pesanKwitansiWa(it, set, namaFallback);
     await API.post('/api/kwitansi', {
       act: 'kirim-wa', no_bkm: noBkm, nama: it.nama || namaFallback || '',
       no_hp: hp, pesan, gambar
@@ -7324,21 +7395,16 @@ function modalUpdateJurnal(id) {
 /* Pesan WhatsApp Surat Tagihan — inti surat ringkas: tanpa KOP & tanda tangan,
    rincian cukup jumlah total (sapaan, Yth. wali, nomor + total, salam penutup) */
 function pesanSuratTagihan(o) {
+  const set   = o.set || {};
   const nama  = String(o.nama || '').trim();
   const total = Number(o.total) || 0;
-  const set   = o.set || {};
-  return [
-    'Assalamualaikum.',
-    '',
-    'Yth. Bapak/Ibu/Wali Ananda' + (nama ? ' ' + nama : ''),
-    '',
-    'Berikut kami sampaikan tagihan administrasi yang harus dibayarkan (pembayaran paling lambat tanggal 5 setiap bulannya):',
-    '',
-    'Terlampir Surat Tagihan No. ' + String(o.nomor || '') + (total > 0 ? ' sebesar ' + fmt(total) : '') + '.',
-    '',
-    "Wassalamu'alaikum warahmatullahi wabarakatuh.",
-    '- ' + String(set.nama_pesantren || '')
-  ].join('\n');
+  const tpl   = String(set.fmt_surat || '').trim() || FMT_DEFAULT.surat;
+  return fmtPesan(tpl, {
+    nama,
+    nomor: String(o.nomor || ''),
+    nominal: total > 0 ? ' sebesar ' + fmt(total) : '',
+    pesantren: String(set.nama_pesantren || '')
+  });
 }
 
 /* =========================================================
@@ -11035,7 +11101,7 @@ async function pageKwitansi() {
     if (!hp) return toast('Tidak ada No WA wali untuk BKM ini — isi dulu di Data Santri', 'error');
     btnWa.disabled = true;
     try {
-      const pesan = `Assalamualaikum.${it.nama ? ' ' + it.nama : ''}\nTerlampir kwitansi penerimaan No. ${it.no_bkm} sebesar ${fmt(it.nominal)}${it.label_tagihan ? ' untuk ' + it.label_tagihan : ''}.\n- ${set.nama_pesantren}`;
+      const pesan = pesanKwitansiWa(it, set);
     const gambar = (await kwitansiCanvas(it, set)).toDataURL('image/png');
       await API.post('/api/kwitansi', {
         act: 'kirim-wa', no_bkm: it.no_bkm,
@@ -11223,6 +11289,30 @@ async function pagePengaturan() {
             <button class="btn" id="wa-sync-copy" type="button">📋 Salin</button>
           </div>
           <span class="hint">Agar QR bot di komputer lokal tampil di panel hosting: isi <code>sync_url</code> (alamat <code>api.php</code> hosting) + <code>sync_key</code> ini pada <code>bot/config.json</code> di komputer lokal, lalu jalankan bot. Server menolak sinkron selama bot hosting masih heartbeat segar — panel selalu menampilkan bot yang lebih dulu aktif (tak ada QR bolak-balik).</span>
+        </div>
+        <div class="field mt" style="max-width:100%">
+          <label>✏️ Format Pesan Otomatis — teks yang dikirim bot ke WA wali (4 jenis)</label>
+          <p class="hint" style="margin:0 0 8px">Kosongkan kolom = memakai <strong>format bawaan</strong>. Tulis <code>{placeholder}</code> untuk menyisipkan data transaksi; baris yang hanya berisi placeholder kosong otomatis dihapus. Klik judul untuk membuka/menutup, lalu <strong>💾 Simpan Format</strong>.</p>
+          <details><summary style="cursor:pointer;font-weight:600">🧾 Kwitansi penerimaan (kas masuk → wali)</summary>
+            <textarea id="fmt-kwitansi" rows="9" style="width:100%;font-family:monospace;font-size:12.5px;margin-top:6px" placeholder="${esc(FMT_DEFAULT.kwitansi)}">${esc(p.fmt_kwitansi || '')}</textarea>
+            <span class="hint">Placeholder: <code>{nama}</code> <code>{no_bkm}</code> <code>{tanggal}</code> <code>{nominal}</code> <code>{rincian}</code> (daftar item tagihan) <code>{kelas}</code> (diawali "•", kosong bila tidak ada) <code>{pesantren}</code></span>
+          </details>
+          <details style="margin-top:6px"><summary style="cursor:pointer;font-weight:600">💸 Info kas keluar akun khusus (uang saku/tabungan/tagihan lain)</summary>
+            <textarea id="fmt-kas" rows="11" style="width:100%;font-family:monospace;font-size:12.5px;margin-top:6px" placeholder="${esc(FMT_DEFAULT.kas)}">${esc(p.fmt_kas || '')}</textarea>
+            <span class="hint">Placeholder: <code>{judul}</code> (Uang Saku/Tabungan/…) <code>{nama}</code> <code>{tanggal}</code> <code>{waktu}</code> <code>{keterangan}</code> <code>{nominal}</code> <code>{sisa}</code> (sisa saldo; "Rp -" bila 0)</span>
+          </details>
+          <details style="margin-top:6px"><summary style="cursor:pointer;font-weight:600">📋 Rekap tagihan (tombol Kirim Rekap / mode semua)</summary>
+            <textarea id="fmt-rekap" rows="8" style="width:100%;font-family:monospace;font-size:12.5px;margin-top:6px" placeholder="${esc(FMT_DEFAULT.rekap)}">${esc(p.fmt_rekap || '')}</textarea>
+            <span class="hint">Placeholder: <code>{nama}</code> <code>{kelas}</code> (diawali "(", kosong bila tidak ada) <code>{tanggal}</code> <code>{rincian}</code> (daftar sisa tagihan atau keterangan lunas) <code>{total}</code> (baris dihapus saat lunas) <code>{pesantren}</code></span>
+          </details>
+          <details style="margin-top:6px"><summary style="cursor:pointer;font-weight:600">📨 Surat tagihan (kirim WhatsApp dari halaman Surat Tagihan)</summary>
+            <textarea id="fmt-surat" rows="10" style="width:100%;font-family:monospace;font-size:12.5px;margin-top:6px" placeholder="${esc(FMT_DEFAULT.surat)}">${esc(p.fmt_surat || '')}</textarea>
+            <span class="hint">Placeholder: <code>{nama}</code> (wali) <code>{nomor}</code> <code>{nominal}</code> (" sebesar Rp …", kosong bila tanpa nominal) <code>{pesantren}</code></span>
+          </details>
+          <div class="flex" style="gap:8px;margin-top:10px">
+            <button class="btn btn-primary" id="fmt-simpan">💾 Simpan Format</button>
+            <button class="btn" id="fmt-reset" title="Kosongkan keempat kolom lalu simpan (kembali ke format bawaan)">↩️ Kembalikan ke Format Bawaan</button>
+          </div>
         </div>
       </div>
     </div>
@@ -11642,6 +11732,39 @@ async function pagePengaturan() {
       p.wa_keluar_otomatis = aktif;
       toast(aktif ? 'WA otomatis pengeluaran akun khusus DINYALAKAN' : 'WA otomatis pengeluaran akun khusus DIMATIKAN');
     } catch (e) { wkSet(!aktif); toast(e.message, 'error'); }
+  };
+
+  /* --- format pesan otomatis (pengaturan.fmt_kwitansi/kas/rekap/surat) --- */
+  const fmtBody = () => {
+    const b = {};
+    for (const k of ['kwitansi', 'kas', 'rekap', 'surat']) {
+      const el = $('#fmt-' + k);
+      b['fmt_' + k] = el ? String(el.value || '') : '';
+    }
+    return b;
+  };
+  const fmtSimpan = $('#fmt-simpan');
+  if (fmtSimpan) fmtSimpan.onclick = async () => {
+    fmtSimpan.disabled = true;
+    try {
+      await API.put('/api/pengaturan', fmtBody());
+      toast('Format pesan otomatis tersimpan');
+    } catch (e) { toast(e.message, 'error'); }
+    finally { if (fmtSimpan.isConnected) fmtSimpan.disabled = false; }
+  };
+  const fmtReset = $('#fmt-reset');
+  if (fmtReset) fmtReset.onclick = async () => {
+    if (!confirm('Kembalikan keempat format pesan ke bawaan?')) return;
+    for (const k of ['kwitansi', 'kas', 'rekap', 'surat']) {
+      const el = $('#fmt-' + k);
+      if (el) el.value = '';
+    }
+    fmtReset.disabled = true;
+    try {
+      await API.put('/api/pengaturan', fmtBody());
+      toast('Format pesan kembali ke bawaan');
+    } catch (e) { toast(e.message, 'error'); }
+    finally { if (fmtReset.isConnected) fmtReset.disabled = false; }
   };
 
   const wbAntrian = async () => {

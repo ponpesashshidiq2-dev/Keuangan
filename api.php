@@ -335,24 +335,49 @@ function sinkron_tl_jurnal(array &$db, array $j): array {
     return tagihan_lain_sinkron($db, $sid);
 }
 
-/** Teks pesan info transaksi utk wali (format: Nama/Tanggal/Waktu/Keterangan/Nominal/Sisa Saldo) */
+/** Ganti placeholder {kunci} pada template pesan otomatis.
+    Nilai null = hapus baris yang hanya berisi placeholder itu (bagian opsional). */
+function fmt_pesan(string $tpl, array $map): string {
+    foreach ($map as $k => $v) {
+        $ph = '{' . $k . '}';
+        if ($v === null) { $tpl = preg_replace('/[ \t]*\{' . preg_quote($k, '/') . '\}[ \t]*\r?\n?/', '', $tpl); continue; }
+        $tpl = str_replace($ph, (string)$v, $tpl);
+    }
+    return $tpl;
+}
+
+/** Template pesan dari Pengaturan (kunci fmt_*) — kosong = format bawaan. */
+function fmt_pesan_dari(array $pengaturan, string $kunci, string $awal, array $map): string {
+    $tpl = trim((string)($pengaturan[$kunci] ?? ''));
+    return fmt_pesan($tpl !== '' ? $tpl : $awal, $map);
+}
+
+/** Teks pesan info transaksi utk wali — template Pengaturan → WhatsApp (fmt_kas);
+    bawaan: judul + Nama/Tanggal/Waktu/Keterangan/Nominal + Sisa Saldo + penutup */
 function wa_pesan_kas(array $db, array $j, float $sisa): string {
     $sumber = (string)($j['sumber_dana'] ?? '');
-    $lines   = [kas_khusus_judul($sumber), ''];
-    $lines[] = str_pad('Nama', 11) . ': ' . (string)($j['nama'] ?? '-');
-    $lines[] = str_pad('Tanggal', 11) . ': ' . tgl_panjang_id((string)($j['tanggal'] ?? ''));
-    $ts = (int)strtotime((string)($j['dibuat'] ?? ''));
-    $lines[] = str_pad('Waktu', 11) . ': ' . ($ts > 0 ? date('G:i:s', $ts) : date('G:i:s'));
     $ket = trim((string)($j['keterangan'] ?? ''));
     if ($ket === '') { $ket = (string)($j['akun'] ?? ''); }
-    $lines[] = str_pad('Keterangan', 11) . ': ' . $ket;
-    $lines[] = str_pad('Nominal', 11) . ': ' . rupiah((float)($j['nominal'] ?? 0));
-    $lines[] = '';
-    $lines[] = str_pad('Sisa Saldo', 11) . ': ' . ($sisa > 0 ? rupiah($sisa) : ($sisa == 0 ? 'Rp -' : rupiah($sisa)));
-    $lines[] = '';
-    $lines[] = 'Jazakumullahukhoiron';
-    $lines[] = 'Pesan ini tidak perlu dibalas';
-    return implode("\n", $lines);
+    $ts = (int)strtotime((string)($j['dibuat'] ?? ''));
+    $pad = fn(string $t) => str_pad($t, 11);
+    $awal = '{judul}' . "\n\n"
+          . $pad('Nama') . ': {nama}' . "\n"
+          . $pad('Tanggal') . ': {tanggal}' . "\n"
+          . $pad('Waktu') . ': {waktu}' . "\n"
+          . $pad('Keterangan') . ': {keterangan}' . "\n"
+          . $pad('Nominal') . ': {nominal}' . "\n\n"
+          . $pad('Sisa Saldo') . ': {sisa}' . "\n\n"
+          . 'Jazakumullahukhoiron' . "\n"
+          . 'Pesan ini tidak perlu dibalas';
+    return fmt_pesan_dari($db['pengaturan'], 'fmt_kas', $awal, [
+        'judul'      => kas_khusus_judul($sumber),
+        'nama'       => (string)($j['nama'] ?? '-'),
+        'tanggal'    => tgl_panjang_id((string)($j['tanggal'] ?? '')),
+        'waktu'      => ($ts > 0 ? date('G:i:s', $ts) : date('G:i:s')),
+        'keterangan' => $ket,
+        'nominal'    => rupiah((float)($j['nominal'] ?? 0)),
+        'sisa'       => ($sisa > 0 ? rupiah($sisa) : ($sisa == 0 ? 'Rp -' : rupiah($sisa))),
+    ]);
 }
 
 /** Antrekan info kas keluar ke wali (No WA dari Data Santri) — true bila pesan dibuat.
@@ -1950,23 +1975,31 @@ function sisa_tagihan(array $db, string $sid): array {
     return ['rows' => $rows, 'total' => $total];
 }
 
-/** Teks pesan rekap tagihan utk WhatsApp wali */
+/** Teks pesan rekap tagihan utk WhatsApp wali — template Pengaturan → WhatsApp
+    (fmt_rekap; bawaan: sapaan + ringkasan per tanggal + rincian/total + penutup) */
 function rekap_pesan(array $db, array $s, array $sisa): string {
     $bln = bulan_nama();
     $p   = explode('-', db_tanggal_sekarang($db));
     $tgl = (int)($p[2] ?? date('j')) . ' ' . $bln[(int)($p[1] ?? date('n')) - 1] . ' ' . ($p[0] ?? date('Y'));
     $kelas = (string)($s['kelas'] ?? '');
-    $lines = ['Assalamualaikum Wr. Wb.'];
-    $lines[] = 'Rekap tagihan ' . (string)($s['nama'] ?? '') . ($kelas !== '' ? ' (' . $kelas . ')' : '') . ' per ' . $tgl . ':';
-    if (!$sisa['rows']) {
-        $lines[] = 'Saat ini tidak ada tagihan yang belum lunas — semua tagihan LUNAS. Terima kasih.';
-    } else {
-        foreach ($sisa['rows'] as $r) { $lines[] = '• ' . $r['label'] . ' — ' . rupiah($r['sisa']); }
-        $lines[] = 'Total sisa: ' . rupiah($sisa['total']);
-    }
-    $lines[] = 'Terima kasih.';
-    $lines[] = '- ' . (string)($db['pengaturan']['nama_pesantren'] ?? '');
-    return implode("\n", $lines);
+    $ada = !empty($sisa['rows']);
+    $rincian = $ada
+        ? implode("\n", array_map(fn($r) => '• ' . $r['label'] . ' — ' . rupiah($r['sisa']), $sisa['rows']))
+        : 'Saat ini tidak ada tagihan yang belum lunas — semua tagihan LUNAS. Terima kasih.';
+    $awal = 'Assalamualaikum Wr. Wb.' . "\n"
+          . 'Rekap tagihan {nama}{kelas} per {tanggal}:' . "\n"
+          . '{rincian}' . "\n"
+          . '{total}' . "\n"
+          . 'Terima kasih.' . "\n"
+          . '- {pesantren}';
+    return fmt_pesan_dari($db['pengaturan'], 'fmt_rekap', $awal, [
+        'nama'      => (string)($s['nama'] ?? ''),
+        'kelas'     => $kelas !== '' ? ' (' . $kelas . ')' : '',
+        'tanggal'   => $tgl,
+        'rincian'   => $rincian,
+        'total'     => $ada ? 'Total sisa: ' . rupiah($sisa['total']) : null,
+        'pesantren' => (string)($db['pengaturan']['nama_pesantren'] ?? ''),
+    ]);
 }
 
 if ($p === 'wa') {
@@ -2246,7 +2279,8 @@ if ($p === 'wa') {
 if ($p === 'pengaturan') {
     if ($method === 'GET') { out(pengaturan_versi($db['pengaturan'])); }
     if ($method === 'PUT') {
-        foreach (['nama_pesantren', 'alamat', 'kota', 'tahun_ajaran', 'logo_teks', 'nama_mudir', 'nama_bendahara', 'web', 'telp', 'portal_wali_key', 'tanggal_kepulangan'] as $k) {
+        foreach (['nama_pesantren', 'alamat', 'kota', 'tahun_ajaran', 'logo_teks', 'nama_mudir', 'nama_bendahara', 'web', 'telp', 'portal_wali_key', 'tanggal_kepulangan',
+                  'fmt_kwitansi', 'fmt_kas', 'fmt_rekap', 'fmt_surat'] as $k) {
             if (isset($body[$k])) { $db['pengaturan'][$k] = (string)$body[$k]; }
         }
         if (isset($body['saldo_awal'])) { $db['pengaturan']['saldo_awal'] = (float)$body['saldo_awal']; }
@@ -6269,14 +6303,21 @@ if ($p === 'surat-tagihan') {
 
         $pesan = trim((string)($body['pesan'] ?? ''));
         if ($pesan === '') {
-            /* inti surat ringkas — sama dgn pesanSuratTagihan() di assets/app.js */
+            /* inti surat ringkas — template Pengaturan (fmt_surat), sama dgn
+               pesanSuratTagihan() di assets/app.js */
             $nama1 = str_replace(["\r", "\n"], ' ', $nama);
-            $pesan = "Assalamualaikum.\n\n"
-                   . "Yth. Bapak/Ibu/Wali Ananda" . ($nama1 !== '' ? ' ' . $nama1 : '') . "\n\n"
+            $awal = "Assalamualaikum.\n\n"
+                   . "Yth. Bapak/Ibu/Wali Ananda {nama}\n\n"
                    . "Berikut kami sampaikan tagihan administrasi yang harus dibayarkan (pembayaran paling lambat tanggal 5 setiap bulannya):\n\n"
-                   . "Terlampir Surat Tagihan No. " . $no . ($total > 0 ? ' sebesar ' . rupiah($total) : '') . ".\n\n"
+                   . "Terlampir Surat Tagihan No. {nomor}{nominal}.\n\n"
                    . "Wassalamu'alaikum warahmatullahi wabarakatuh.\n"
-                   . "- " . (string)($db['pengaturan']['nama_pesantren'] ?? '');
+                   . "- {pesantren}";
+            $pesan = fmt_pesan_dari($db['pengaturan'], 'fmt_surat', $awal, [
+                'nama'      => $nama1,
+                'nomor'     => $no,
+                'nominal'   => $total > 0 ? ' sebesar ' . rupiah($total) : '',
+                'pesantren' => (string)($db['pengaturan']['nama_pesantren'] ?? ''),
+            ]);
         }
 
         /* simpan gambar surat (dataURL → JPG) */
