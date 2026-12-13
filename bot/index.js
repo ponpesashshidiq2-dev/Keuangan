@@ -22,8 +22,13 @@
  *
  * Kredensial WhatsApp ada di bot/sesi/ — jangan dibagikan.
  */
-const makeWASocket = require('@whiskeysockets/baileys').default;
-const { useMultiFileAuthState, DisconnectReason, fetchLatestBaileysVersion, fetchLatestWaWebVersion, WAMessageStatus } = require('@whiskeysockets/baileys');
+/* Baileys 7.x ESM-only -> muat lewat dynamic import (bot tetap CommonJS);
+   diresolve saat start() sebelum koneksi dibuka */
+let makeWASocket, useMultiFileAuthState, DisconnectReason, fetchLatestBaileysVersion, fetchLatestWaWebVersion, WAMessageStatus;
+const baileysSiap = import('@whiskeysockets/baileys').then((b) => {
+  makeWASocket = b.default;
+  ({ useMultiFileAuthState, DisconnectReason, fetchLatestBaileysVersion, fetchLatestWaWebVersion, WAMessageStatus } = b);
+});
 const pino = require('pino');
 const fs = require('fs');
 const path = require('path');
@@ -371,9 +376,16 @@ function mulaiAntre() {
           console.error('[tunda] ' + it.no_hp + ': ' + e.message + ' — diantre ulang');
           catatKirim('⏳ tunda ' + it.no_hp + ' — ' + String(e.message || e).slice(0, 60));
         } else {
+          /* detail LENGKAP utk diagnosis (bad-request/403/463 sering butuh
+             status HTTP + body server, bukan sekadar pesan singkat) */
+          const detail = [e && e.message,
+            e && e.output && e.output.statusCode ? 'HTTP ' + e.output.statusCode : '',
+            e && e.data !== undefined ? 'data=' + String(typeof e.data === 'object' ? JSON.stringify(e.data) : e.data).slice(0, 300) : '',
+            String((e && e.stack) || '').split('\n').slice(1, 9).join(' <- ').slice(0, 700)
+          ].filter(Boolean).join(' | ');
           try { await api({ p: 'kwitansi' }, { act: 'gagal', token, id: it.id, pesan: String(e.message || e).slice(0, 200) }); }
           catch (e2) { console.error('[lapor] gagal menandai gagal ' + it.id + ': ' + e2.message + ' — baris tetap proses, dipulihkan server'); }
-          console.error('[gagal] ' + it.no_hp + ': ' + e.message);
+          console.error('[gagal] ' + it.no_hp + ': ' + detail);
           catatKirim('✖ gagal ' + it.no_hp + ' — ' + String(e.message || e).slice(0, 60));
         }
         continue;
@@ -447,6 +459,7 @@ async function start() {
   state.diperbarui = new Date().toISOString();
   peristiwa(adaSesi ? 'menyambungkan ulang…' : 'menunggu QR…');
 
+  await baileysSiap;
   const { state: authState, saveCreds } = await useMultiFileAuthState(SEKSI);
   /* Versi WhatsApp Web harus terbaru — server WA menolak klien lama dgn 405
      (client_too_old). fetchLatestWaWebVersion membaca client_revision dari
@@ -470,7 +483,6 @@ async function start() {
     auth: authState,
     version,
     logger: pino({ level: 'silent' }),
-    printQRInTerminal: false,
     browser: ['Keuangan Pondok', 'Chrome', '1.0.0'],
     /* WA meminta ulang isi pesan bila penerima gagal mendekripsi — tanpa ini
        pesan permanen "Menunggu pesan ini…" di penerima (dokumentasi Baileys). */

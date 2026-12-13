@@ -9,7 +9,7 @@
     "run": "node index.js"
   },
   "dependencies": {
-    "@whiskeysockets/baileys": "6.7.24",
+    "@whiskeysockets/baileys": "^7.2.1",
     "pino": "^9.0.0"
   }
 }
