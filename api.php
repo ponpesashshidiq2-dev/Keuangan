@@ -2049,9 +2049,14 @@ if ($p === 'wa') {
     }
 
     if ($method === 'GET') {
-        /* QR hanya utk admin login — pembaca tanpa sesi (poll status) cukup
-           melihat status, sehingga QR tidak bisa dibajak pihak luar */
-        if (!$SESI) { $state['qr'] = ''; }
+        /* QR hanya utk admin login. Token dikirim tapi TAK LAGI VALID ->
+           401 supaya panel memaksa layar login (bukan diam-diam mengosongkan
+           QR: layar jadi placeholder 'Menunggu QR dari bot' tanpa sadar session
+           habis). Tanpa token sama sekali: tetap 200 + QR disensor (poll publik). */
+        if (!$SESI) {
+            if (auth_token_request() !== '') { fail('Sesi habis — masuk lagi', 401); }
+            $state['qr'] = '';
+        }
         out($state);
     }
     if ($method === 'POST') {
