@@ -64,6 +64,34 @@ function db_tulis_json(string $f, array $data): void {
     }
 }
 
+/**
+ * KUNCI TULIS antar-request (flock) — cegah "lost update" pada db.json.
+ * Bot (GET p=kwitansi&act=antre) menulis status baris antre tiap 5 detik sementara
+ * request panel juga menulis. Tanpa kunci, request yang membaca DB lebih dulu lalu
+ * menyimpan SESUDAH request lain bisa menimpa perubahan itu — pesan antre yang baru
+ * dibuat ikut hilang tanpa bekas (penyebab "pesan antrian menghilang tanpa terkirim").
+ * Menunggu maks $tungguMs; bila tetap tidak dapat (request lain sangat lambat),
+ * jalan tanpa kunci — sama dengan perilaku lama. Kunci dilepas otomatis saat
+ * proses request selesai (fd ditutup PHP di akhir request). */
+function db_kunci_tulis(int $tungguMs = 8000): bool {
+    static $fd = null;
+    static $kunci = false;
+    if ($fd !== null) { return $kunci; }
+    $f = __DIR__ . '/data/.kunci-tulis';
+    $fd = @fopen($f, 'c+');
+    if (!$fd) { return false; }                       // data/ tak bisa ditulis — lanjut tanpa kunci
+    $batas = microtime(true) + $tungguMs / 1000;
+    while (!@flock($fd, LOCK_EX | LOCK_NB)) {
+        if (microtime(true) >= $batas) {
+            @error_log('[db] kunci tulis tidak didapat dalam ' . round($tungguMs / 1000, 1) . ' dtk — request jalan tanpa kunci');
+            return false;
+        }
+        usleep(50000);
+    }
+    $kunci = true;
+    return true;
+}
+
 /* ---------- cache statis per proses (aman: tiap request PHP proses baru) ---------- */
 function &db_cache_master()   { static $m = null; return $m; }
 function &db_cache_tahun()    { static $t = null; return $t; }

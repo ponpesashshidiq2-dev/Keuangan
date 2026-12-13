@@ -11205,6 +11205,10 @@ async function pagePengaturan() {
             <button class="btn" id="wb-antri-refresh">Perbarui Antrian</button>
             <button class="btn btn-danger" id="wb-antri-batal" disabled>Batalkan Pengiriman</button>
           </div>
+          <div style="flex:1 1 100%;min-width:260px;margin-top:6px">
+            <div style="font-size:13.5px"><strong>📜 Log Antre Terakhir</strong> <span class="hint" id="wb-log-judul" style="font-weight:400"></span></div>
+            <p class="hint" id="wb-antri-log" style="margin:4px 0 0;white-space:pre-line">Belum ada peristiwa.</p>
+          </div>
         </div>
       </div>
       <div class="card-pad" style="border-top:1px solid var(--border);padding-bottom:0"><strong>🔑 Login / QR &amp; Kode Pairing</strong></div>
@@ -11448,6 +11452,7 @@ async function pagePengaturan() {
         (br && br.node) ? 'Node ' + br.node : '',
         (br && br.api) ? 'API: ' + br.api : '',
         (br && br.api_err) ? '⚠ Error API bot: ' + br.api_err : '',
+        (br && br.kirim) ? 'Kirim terakhir: ' + br.kirim : '',
         st.diperbarui ? 'Terakhir diperbarui: ' + st.diperbarui : ''
       ].filter(Boolean).join(' • ');
       const cv = $('#wa-qr');
@@ -11596,6 +11601,28 @@ async function pagePengaturan() {
         : 'Tidak ada pesan dalam antrian pengiriman.';
       const bBatal = $('#wb-antri-batal');
       if (bBatal) bBatal.disabled = !n;
+      /* 📜 jejak peristiwa antre (wa_log): dibuat → diambil bot → terkirim/gagal/….
+         Ini jawaban "pesan hilang tanpa terkirim, penyebabnya apa" — tiap pesan
+         punya baris sendiri lengkap dengan alasan (catatan) & waktunya. */
+      const lg = $('#wb-antri-log');
+      if (lg) {
+        const arr = r.log || [];
+        const lbl = { dibuat: '➕ dibuat', diambil: '🤖 diambil bot', terkirim: '✔ terkirim',
+                      gagal: '✖ gagal', diulang: '🔁 diulang', dipulihkan: '♻ dipulihkan',
+                      dibatal: '🚫 dibatal', dihapus: '🗑 dihapus' };
+        const tip = { kas: 'Info kas', rekap: 'Rekap', akun: 'Akun', gaji: 'Slip gaji',
+                      surat: 'Surat', kwitansi: 'Kwitansi', semua: '' };
+        lg.innerHTML = arr.length
+          ? arr.map(x => {
+              const jam  = String(x.waktu || '').replace('T', ' ').slice(5, 16);
+              const nama = (tip[x.tipe] !== undefined ? tip[x.tipe] : x.tipe) + (x.ref ? ' ' + x.ref : '');
+              return esc([jam, lbl[x.aksi] || x.aksi, nama.trim(), x.no_hp || '', x.ket || '']
+                         .filter(Boolean).join(' · '));
+            }).join('<br>')
+          : 'Belum ada peristiwa.';
+        const jdl = $('#wb-log-judul');
+        if (jdl) jdl.textContent = arr.length ? '(' + arr.length + ' terakhir — terbaru di atas)' : '';
+      }
     } catch (e) {
       const txt = $('#wb-antri-txt');
       if (txt) txt.textContent = 'Gagal memuat: ' + e.message;

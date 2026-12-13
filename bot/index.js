@@ -57,7 +57,7 @@ function tulisStatusFile() {
   try {
     fs.writeFileSync(FILE_STATUS, JSON.stringify({
       login: !!loginNo, no: loginNo || null, antre: jalanAntre,
-      info: infoTerakhir, api_err: apiError,
+      info: infoTerakhir, api_err: apiError, kirim: infoKirim,
       waktu: new Date().toISOString(),
     }));
   } catch (e) { /* file status gagal ditulis — bukan fatal */ }
@@ -239,6 +239,7 @@ function jalankanStatusServer() {
       info: infoTerakhir,
       api: API,
       api_err: apiError,
+      kirim: infoKirim,
       node: process.version,
       waktu: new Date().toISOString(),
     });
@@ -260,11 +261,37 @@ function koneksiSementara(e) {
      bad-mac (sesi rusak) — itu tetap 'gagal' langsung */
   return /connection (closed|lost|terminated)|socket|timeout|timed out|econn|epipe|not opened|stream end|websocket|closed|rate[- ]?overlimit|too many|too often/i.test(m);
 }
+/* Laporan "terkirim" ke server yang gagal (jaringan/API rot) — dicoba ulang tiap
+   siklus. Tanpa ini baris tetap 'proses' lalu dipulihkan server → pesan yang
+   SEBENARNYA sudah terkirim jadi dikirim ULANG (dobel) atau ditandai 'gagal'.
+   id di peta ini juga disaring saat ambil antrean supaya tak dikirim dua kali. */
+const laporTertunda = new Map();           // id baris -> waktu laporan pertama gagal (ms)
+const MAKS_TUNDA_LAPOR = 10 * 60 * 1000;
+/* peristiwa kirim terakhir — dikirim ke panel lewat status bridge ("Info bot")
+   supaya terlihat kapan pesan terakhir terkirim/gagal/tunda tanpa buka log */
+let infoKirim = '';
+const catatKirim = (t) => { infoKirim = t + ' • ' + new Date().toISOString(); tulisStatusFile(); };
+
 function mulaiAntre() {
   if (jalanAntre) return;
   jalanAntre = true;
   tulisStatusFile();                     // supaya panel (lewat proses non-pemilik) ikut melihat loop antre hidup
   setInterval(async () => {
+    /* 1) kejar laporan 'terkirim' yang tertunda dulu — tak butuh socket WA */
+    if (token) {
+      for (const [idL, tL] of [...laporTertunda]) {
+        if (Date.now() - tL > MAKS_TUNDA_LAPOR) {
+          laporTertunda.delete(idL);
+          console.error('[lapor] menyerah lapor terkirim ' + idL + ' setelah 10 menit — baris bisa dipulihkan/diulang server (cek Riwayat Kirim)');
+          continue;
+        }
+        try {
+          await api({ p: 'kwitansi' }, { act: 'selesai', token, id: idL });
+          laporTertunda.delete(idL);
+          console.log('[lapor] terkirim ' + idL + ' — laporan tertunda akhirnya sampai');
+        } catch (e) { console.error('[lapor] laporan terkirim ' + idL + ' masih gagal: ' + e.message); }
+      }
+    }
     if (!siapKirim()) return;
     if (!token) {                                              // token belum ada / ditolak server — ambil ulang
       try { token = (await api({ p: 'kwitansi', limit: '1' })).token || ''; }
@@ -279,12 +306,14 @@ function mulaiAntre() {
       return;                                                        // server sibuk/matikan — coba lagi nanti
     }
     for (const it of (r.list || [])) {
+      /* sudah terkirim tapi laporannya belum sampai — JANGAN dikirim ulang */
+      if (laporTertunda.has(it.id)) { continue; }
       /* koneksi putus di tengah antrean -> kembalikan SEMUA sisa item ke antre
          (bukan ditandai gagal); kalau bot tiba-tiba mati, server tetap memulihkan
          baris 'proses' setelah 2 menit) */
       if (!siapKirim()) {
         try { await api({ p: 'kwitansi' }, { act: 'ulang', token, id: it.id, pesan: 'Koneksi WhatsApp terputus — diantre ulang' }); }
-        catch (e2) {}
+        catch (e2) { console.error('[lapor] gagal kembalikan ' + it.id + ' ke antre: ' + e2.message + ' — baris tetap proses, dipulihkan server'); }
         continue;
       }
       try {
@@ -306,22 +335,33 @@ function mulaiAntre() {
            Payload kirim (jid/teks/URL gambar) ikut disimpan utk kirim ulang
            otomatis saat ack ERROR — buffer gambar tidak ikut (hemat berkas). */
         simpanPesanTerkirim(res && res.key, res && res.message, it.id, { jid, teks, gambarUrl: gambarUrl || null });
-        await api({ p: 'kwitansi' }, { act: 'selesai', token, id: it.id });
-        console.log('[kirim] ' + it.no_hp + ' (' + (it.tipe || 'kwitansi') + ' ' + (it.ref || it.no_bkm || '-') + ')');
       } catch (e) {
         const coba = Number(it.percobaan) || 0;
         /* koneksi putus di tengah kirim & masih ada jatah percobaan -> kembalikan
            ke antre; selain itu (nomor salah, diblokir, dsb) tetap gagal */
         if (koneksiSementara(e) && coba < 5) {
           try { await api({ p: 'kwitansi' }, { act: 'ulang', token, id: it.id, pesan: (String(e.message || e).slice(0, 120) + ' — diantre ulang (percobaan ' + (coba + 1) + '/5)') }); }
-          catch (e2) {}
+          catch (e2) { console.error('[lapor] gagal menunda ' + it.id + ': ' + e2.message + ' — baris tetap proses, dipulihkan server'); }
           console.error('[tunda] ' + it.no_hp + ': ' + e.message + ' — diantre ulang');
+          catatKirim('⏳ tunda ' + it.no_hp + ' — ' + String(e.message || e).slice(0, 60));
         } else {
           try { await api({ p: 'kwitansi' }, { act: 'gagal', token, id: it.id, pesan: String(e.message || e).slice(0, 200) }); }
-          catch (e2) {}
+          catch (e2) { console.error('[lapor] gagal menandai gagal ' + it.id + ': ' + e2.message + ' — baris tetap proses, dipulihkan server'); }
           console.error('[gagal] ' + it.no_hp + ': ' + e.message);
+          catatKirim('✖ gagal ' + it.no_hp + ' — ' + String(e.message || e).slice(0, 60));
         }
+        continue;
       }
+      /* kirim SUKSES — laporan dipisah dari blok kirim: bila POST selesai gagal,
+         pesan SEBENARNYA sudah terkirim → jangan ditandai gagal/diulang (dulu ikut
+         masuk catch → baris 'proses' dipulihkan server → dikirim dobel / 'gagal'). */
+      try { await api({ p: 'kwitansi' }, { act: 'selesai', token, id: it.id }); }
+      catch (e) {
+        laporTertunda.set(it.id, Date.now());
+        console.error('[lapor] gagal menandai terkirim ' + it.id + ' (' + it.no_hp + '): ' + e.message + ' — dicoba ulang siklus berikut');
+      }
+      console.log('[kirim] ' + it.no_hp + ' (' + (it.tipe || 'kwitansi') + ' ' + (it.ref || it.no_bkm || '-') + ')');
+      catatKirim('✔ terkirim ' + it.no_hp + ' (' + (it.tipe || 'kwitansi') + ' ' + (it.ref || it.no_bkm || '-') + ')');
     }
   }, 5000);
 }
@@ -369,7 +409,7 @@ async function kirimUlangOtomatis(idLama, rec, itemId) {
   antrePesan.delete(idLama);
   if (itemId && token) {
     api({ p: 'kwitansi' }, { act: 'gagal', token, id: itemId, pesan: 'Kirim ulang otomatis gagal — kirim ulang dari Riwayat Kirim' })
-      .catch(() => {});
+      .catch((e) => console.error('[lapor] gagal lapor gagal antrean ' + itemId + ': ' + e.message));
   }
 }
 
@@ -487,7 +527,7 @@ async function start() {
       console.error('[gagal-ack] WhatsApp menandai pesan gagal — antrean ' + itemId);
       setTimeout(() => {
         api({ p: 'kwitansi' }, { act: 'gagal', token, id: itemId, pesan: 'WhatsApp menandai pengiriman gagal — kirim ulang dari Riwayat Kirim' })
-          .catch(() => {});
+          .catch((e) => console.error('[lapor] gagal lapor gagal antrean ' + itemId + ': ' + e.message));
       }, 1200);
     }
   });

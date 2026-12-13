@@ -206,6 +206,10 @@ if ($BODY_GAGAL && $method !== 'GET') {
     fail('Data permintaan tidak terbaca (kemungkinan gambar/berkas terlalu besar atau koneksi terputus) — perbesar upload_max_filesize & post_max_size di hosting, atau pakai berkas lebih kecil', 413);
 }
 
+/* Kunci tulis SEBELUM membaca DB (lihat db_kunci_tulis): bot (GET act=antre) &
+   request panel menulis db.json bersamaan — tanpa kunci, baris antre yang baru
+   dibuat bisa tertimpa request yang membaca DB lebih dulu (pesan hilang tanpa bekas). */
+db_kunci_tulis();
 $db = db_load();
 
 /** Nomor HP → format internasional utk wa.me (62…) — definisi di luar try agar tersedia utk semua blok */
@@ -374,7 +378,7 @@ function wa_antre_kas_keluar(array &$db, array $j): bool {
     if ($hp === '') { return false; }
 
     $sisa = saldo_kas_khusus_santri($db, $sumber, $sid !== '' ? $sid : (string)($s['id'] ?? ''), $nama);
-    $db['antre_wa'][] = [
+    $item = [
         'id'        => uid($db, 'antre'),
         'tipe'      => 'kas',
         'ref'       => (string)($j['id'] ?? ''),
@@ -388,6 +392,8 @@ function wa_antre_kas_keluar(array &$db, array $j): bool {
         'percobaan' => 0,
         'dibuat'    => date('c'),
     ];
+    $db['antre_wa'][] = $item;
+    wa_log($db, 'dibuat', $item, 'Info kas keluar otomatis');
     return true;
 }
 
@@ -402,6 +408,25 @@ function wa_pending_kas(array $db, string $jid): array {
         }
     }
     return $out;
+}
+
+/** JEJAK peristiwa antrean (dibuat → diambil bot → terkirim/gagal/diulang/dibatal).
+    Disimpan di $db['wa_log'] (maks 80) & ditampilkan panel Pengaturan → WA Bridge
+    supaya penyebab "pesan antre hilang / tak terkirim" langsung terlihat tanpa
+    membuka log server. Dipanggil di tiap titik perubahan status baris antre. */
+function wa_log(array &$db, string $aksi, array $it, string $ket = ''): void {
+    if (!isset($db['wa_log']) || !is_array($db['wa_log'])) { $db['wa_log'] = []; }
+    $db['wa_log'][] = [
+        'waktu' => date('c'),
+        'aksi'  => $aksi,
+        'tipe'  => (string)($it['tipe'] ?? ''),
+        'ref'   => (string)($it['ref'] ?? ($it['no_bkm'] ?? '')),
+        'nama'  => (string)($it['nama'] ?? ''),
+        'no_hp' => (string)($it['no_hp'] ?? ''),
+        'ket'   => (string)$ket,
+    ];
+    $n = count($db['wa_log']);
+    if ($n > 80) { $db['wa_log'] = array_slice($db['wa_log'], $n - 80); }
 }
 
 try {
@@ -637,7 +662,7 @@ function wa_pesan_akun(string $url, string $user, string $sandi, string $namaSan
 
 /** Antre pesan kredensial akun wali ke bot (tipe akun, tanpa gambar) */
 function wa_antre_akun(array &$db, string $hp, string $nama, string $pesan, string $ref = ''): void {
-    $db['antre_wa'][] = [
+    $item = [
         'id'        => uid($db, 'antre'),
         'tipe'      => 'akun',
         'ref'       => (string)$ref,
@@ -651,6 +676,8 @@ function wa_antre_akun(array &$db, string $hp, string $nama, string $pesan, stri
         'percobaan' => 0,
         'dibuat'    => date('c'),
     ];
+    $db['antre_wa'][] = $item;
+    wa_log($db, 'dibuat', $item, 'Kredensial akun wali');
 }
 
 /* ---------- status / login / logout / ganti sandi ---------- */
@@ -2029,7 +2056,7 @@ if ($p === 'wa') {
             $sisa = sisa_tagihan($db, $sid);
             /* mode "Semua" hanya santri yang masih punya tagihan sisa */
             if ($semua && !$sisa['rows']) { $lewat++; continue; }
-            $db['antre_wa'][] = [
+            $item = [
                 'id'        => uid($db, 'antre'),
                 'tipe'      => 'rekap',
                 'ref'       => $sid,
@@ -2042,6 +2069,8 @@ if ($p === 'wa') {
                 'percobaan' => 0,
                 'dibuat'    => date('c'),
             ];
+            $db['antre_wa'][] = $item;
+            wa_log($db, 'dibuat', $item, 'Rekap tagihan');
             $dibuat++;
         }
         db_save($db);
@@ -3273,7 +3302,10 @@ if ($p === 'jurnal') {
         /* info wali (kas khusus): bila pesannya masih antre, ganti dgn pesan terbaru */
         $pendingWa = wa_pending_kas($db, $id);
         if ($pendingWa) {
-            foreach (array_reverse($pendingWa) as $pi) { unset($db['antre_wa'][$pi]); }
+            foreach (array_reverse($pendingWa) as $pi) {
+                wa_log($db, 'dihapus', $db['antre_wa'][$pi], 'Edit jurnal — pesan kas lama diganti pesan terbaru');
+                unset($db['antre_wa'][$pi]);
+            }
             $db['antre_wa'] = array_values($db['antre_wa']);
             wa_antre_kas_keluar($db, $j);
         }
@@ -3302,7 +3334,10 @@ if ($p === 'jurnal') {
         }
         // antrean info wali utk jurnal ini ikut dibatalkan (belum terkirim)
         $pendingWa = wa_pending_kas($db, $id);
-        foreach (array_reverse($pendingWa) as $pi) { unset($db['antre_wa'][$pi]); }
+        foreach (array_reverse($pendingWa) as $pi) {
+            wa_log($db, 'dihapus', $db['antre_wa'][$pi], 'Jurnal dihapus — pesan info wali dibatalkan');
+            unset($db['antre_wa'][$pi]);
+        }
         if ($pendingWa) { $db['antre_wa'] = array_values($db['antre_wa']); }
         sinkron_tl_jurnal($db, $j);   // jurnal TL dihapus → saldo turun → tagihan TL diselaraskan
         db_save($db);
@@ -4974,6 +5009,7 @@ if ($p === 'gaji') {
             'dibuat'    => date('c'),
         ];
         $db['antre_wa'][] = $antre;
+        wa_log($db, 'dibuat', $antre, 'Slip gaji');
         $db['gaji'][$biW]['items'][$iiW]['wa'] = date('c');
         db_save($db);
         out(['ok' => true, 'antre' => $antre, 'pesan' => 'Slip gaji masuk antrean kirim WhatsApp'], 201);
@@ -5010,6 +5046,7 @@ if ($p === 'gaji') {
                     $db['antre_wa'][$iA]['status']  = 'batal';
                     $db['antre_wa'][$iA]['catatan'] = 'Batch gaji dihapus';
                     $db['antre_wa'][$iA]['selesai'] = date('c');
+                    wa_log($db, 'dibatal', $aX, 'Batch gaji dihapus');
                 }
             }
             $fD = gaji_file($refD);
@@ -6151,6 +6188,7 @@ if ($p === 'surat-tagihan') {
             'dibuat'    => date('c'),
         ];
         $db['antre_wa'][] = $item;
+        wa_log($db, 'dibuat', $item, 'Surat tagihan');
         db_save($db);
         out(['ok' => true, 'antre' => $item], 201);
     }
@@ -6322,10 +6360,12 @@ if ($p === 'kwitansi') {
                 $db['antre_wa'][$iX]['status']  = 'gagal';
                 $db['antre_wa'][$iX]['catatan'] = 'Gagal setelah 5 percobaan (kirim terputus)';
                 $db['antre_wa'][$iX]['selesai'] = date('c');
+                wa_log($db, 'gagal', $itX, 'Gagal setelah 5 percobaan — bot terputus saat mengirim');
             } else {
                 $db['antre_wa'][$iX]['status']  = 'antre';
                 $db['antre_wa'][$iX]['catatan'] = 'Diantre ulang — bot terputus saat mengirim';
                 $db['antre_wa'][$iX]['selesai'] = '';
+                wa_log($db, 'dipulihkan', $itX, 'Bot tak melapor > 2 menit — diantre ulang');
             }
             $pulih = true;
         }
@@ -6345,6 +6385,7 @@ if ($p === 'kwitansi') {
                                   . '&tipe=' . urlencode($it['tipe'])
                                   . '&ref=' . urlencode($it['ref'] !== '' ? $it['ref'] : (string)($it['no_bkm'] ?? ''));
             }
+            wa_log($db, 'diambil', $it, 'Diambil bot — percobaan ' . (int)($it['percobaan'] ?? 0));
             $kirim[] = $it;
         }
         if ($kirim || $pulih) { db_save($db); }
@@ -6395,7 +6436,11 @@ if ($p === 'kwitansi') {
             }
         }
         $c['total'] = count($db['antre_wa']);
-        out(['counts' => $c, 'pending' => $pending, 'antre' => $c['antre'], 'proses' => $c['proses']]);
+        /* jejak peristiwa antrean terakhir (lihat wa_log) — panel menampilkan ini supaya
+           penyebab pesan hilang / tak terkirim langsung terlihat */
+        $wLog = (isset($db['wa_log']) && is_array($db['wa_log'])) ? array_reverse($db['wa_log']) : [];
+        out(['counts' => $c, 'pending' => $pending, 'antre' => $c['antre'], 'proses' => $c['proses'],
+             'log' => array_slice($wLog, 0, 12)]);
     }
 
     /* ---------- batalkan semua pesan antre ---------- */
@@ -6408,6 +6453,7 @@ if ($p === 'kwitansi') {
             $db['antre_wa'][$i]['selesai'] = date('c');
             $n++;
         }
+        if ($n) { wa_log($db, 'dibatal', ['tipe' => 'semua'], $n . ' pesan dibatalkan dari panel Pengaturan'); }
         db_save($db);
         out(['ok' => true, 'dibatalkan' => $n]);
     }
@@ -6456,6 +6502,7 @@ if ($p === 'kwitansi') {
             'dibuat'    => date('c'),
         ];
         $db['antre_wa'][] = $item;
+        wa_log($db, 'dibuat', $item, 'Kwitansi ' . $noBkm);
         db_save($db);
         out(['ok' => true, 'antre' => $item], 201);
     }
@@ -6475,6 +6522,7 @@ if ($p === 'kwitansi') {
                 $db['antre_wa'][$idx]['status']  = 'gagal';
                 $db['antre_wa'][$idx]['catatan'] = trim((string)($body['pesan'] ?? '')) !== '' ? trim((string)($body['pesan'] ?? '')) : 'Gagal setelah 5 percobaan';
                 $db['antre_wa'][$idx]['selesai'] = date('c');
+                wa_log($db, 'gagal', $db['antre_wa'][$idx], $db['antre_wa'][$idx]['catatan']);
                 db_save($db);
                 out(['ok' => true, 'status' => 'gagal', 'percobaan' => $coba]);
             }
@@ -6482,6 +6530,7 @@ if ($p === 'kwitansi') {
             $db['antre_wa'][$idx]['catatan']   = trim((string)($body['pesan'] ?? ''));
             $db['antre_wa'][$idx]['selesai']   = '';        // masih menunggu kirim
             $db['antre_wa'][$idx]['percobaan'] = $coba;     // percobaan sudah dihitung saat diambil bot
+            wa_log($db, 'diulang', $db['antre_wa'][$idx], $db['antre_wa'][$idx]['catatan'] !== '' ? $db['antre_wa'][$idx]['catatan'] : 'Koneksi terputus — diantre ulang');
             db_save($db);
             out(['ok' => true, 'status' => 'antre', 'percobaan' => $coba]);
         }
@@ -6489,6 +6538,7 @@ if ($p === 'kwitansi') {
         $db['antre_wa'][$idx]['status'] = $actB === 'selesai' ? 'terkirim' : 'gagal';
         $db['antre_wa'][$idx]['catatan'] = trim((string)($body['pesan'] ?? ''));
         $db['antre_wa'][$idx]['selesai'] = date('c');
+        wa_log($db, $actB === 'selesai' ? 'terkirim' : 'gagal', $db['antre_wa'][$idx], $db['antre_wa'][$idx]['catatan']);
         db_save($db);
         out(['ok' => true, 'status' => $db['antre_wa'][$idx]['status']]);
     }
@@ -6509,6 +6559,7 @@ if ($p === 'kwitansi') {
         $db['antre_wa'][$idxU]['percobaan'] = 0;
         $db['antre_wa'][$idxU]['selesai']   = '';
         $db['antre_wa'][$idxU]['catatan']   = 'Diantre ulang dari riwayat';
+        wa_log($db, 'diulang', $db['antre_wa'][$idxU], 'Diantre ulang dari Riwayat Kirim');
         db_save($db);
         out(['ok' => true, 'status' => 'antre']);
     }
