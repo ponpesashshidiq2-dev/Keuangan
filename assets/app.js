@@ -11400,6 +11400,10 @@ async function pagePengaturan() {
 
   /* --- login WhatsApp: QR barcode (tampil hanya saat WA belum terhubung) --- */
   const muatWa = async (paksa) => {
+    /* self-heal: sesi login hilang di tab lama (data situs dibersihkan / logout di
+       tab lain) → paksa layar login. Tanpa ini panel tetap terbuka tapi server
+       menyembunyikan qr & act=bridge ditolak → QR tak pernah muncul. */
+    if (!tokenSesi()) { sesiBerakhir(); return; }
     if (window.__waMemuat) {
       if (!paksa) return;        /* jangan tumpuk — cek bridge bisa lambat */
       /* dipaksa (tombol Cek Status Bridge): tunggu siklus berjalan selesai dulu */
