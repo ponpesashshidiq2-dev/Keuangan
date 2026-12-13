@@ -11192,8 +11192,8 @@ async function pagePengaturan() {
         <div class="flex" style="gap:8px;flex-wrap:wrap">
           <button class="btn" id="wb-cek">🔍 Muat Ulang Status</button>
           <button class="btn" id="wb-tes">⚡ Tes Koneksi (Kirim Pesan)</button>
-          <button class="btn btn-primary" id="wb-rekap-pilih">📤 Tes Kirim Rekap (Pilih Santri)</button>
-          <button class="btn btn-success" id="wb-rekap-semua">📣 Kirim Rekap Sekarang (Semua)</button>
+          <button class="btn" id="wb-run" title="Latar belakang + auto-restart (run.bat)">▶️ Nyalakan (Run)</button>
+          <button class="btn" id="wb-start" title="Jendela depan: QR/console tampil (start.bat)">🖥️ Nyalakan (Start)</button>
           <button class="btn btn-danger" id="wa-logout">⏏️ Logout WhatsApp</button>
         </div>
         <div class="wa-qr-box" style="margin-top:14px">
@@ -11414,6 +11414,11 @@ async function pagePengaturan() {
       const umur = st.waktu ? (Date.now() - Date.parse(st.waktu)) : NaN;
       const botHidup = isFinite(umur) && umur >= 0 && umur < 90000;
       const status = (!botHidup && st.status !== 'logout') ? 'botmati' : (st.status || 'logout');
+      /* tombol nyalakan bot: nonaktif bila bot sudah hidup atau masih cooldown klik */
+      for (const id of ['#wb-run', '#wb-start']) {
+        const tb = $(id);
+        if (tb) tb.disabled = botHidup || (Date.now() - (window.__wbMulaiKunci || 0) < 8000);
+      }
       const no = st.no || '';
       const badge = $('#wa-status');
       const label = { logout: 'Belum login', menunggu_scan: 'Menunggu scan', login: 'Terhubung', terputus: 'Menyambung ulang…', botmati: 'Bot mati' };
@@ -11573,6 +11578,32 @@ async function pagePengaturan() {
     finally { b.disabled = false; }
   };
 
+  /* --- nyalakan bot dari panel (POST start-bot: run = latar belakang, start = jendela depan) --- */
+  window.__wbMulaiKunci = 0;
+  const wbMulaiBot = async (mode) => {
+    if (Date.now() - (window.__wbMulaiKunci || 0) < 8000) return;   /* tolak klik ganda */
+    window.__wbMulaiKunci = Date.now();
+    const id = mode === 'run' ? '#wb-run' : '#wb-start';
+    const b = $(id);
+    if (b) b.disabled = true;
+    try {
+      const r = await API.post('/api/wa', { act: 'start-bot', mode });
+      toast(r.pesan || 'Bot dijalankan');
+      /* pantau sampai heartbeat bot muncul di data/wa.json */
+      setTimeout(() => { wbCek(true).catch(() => {}); }, 3500);
+      setTimeout(() => { wbCek(true).catch(() => {}); }, 8000);
+    } catch (e) { toast(e.message, 'error'); }
+    finally {
+      setTimeout(() => {
+        window.__wbMulaiKunci = 0;
+        const x = $(id); if (x) x.disabled = false;
+        muatWa().catch(() => {});          /* segarkan status + keadaan tombol */
+      }, 8000);
+    }
+  };
+  $('#wb-run').onclick = () => wbMulaiBot('run');
+  $('#wb-start').onclick = () => wbMulaiBot('start');
+
   /* --- sakelar WA otomatis pengeluaran akun khusus (pengaturan.wa_keluar_otomatis) --- */
   const wkSet = (aktif) => {
     const sw = $('#wk-switch'); if (sw) sw.classList.toggle('on', !!aktif);
@@ -11641,37 +11672,6 @@ async function pagePengaturan() {
       toast((r.dibatalkan || 0) + ' pesan dibatalkan');
       wbAntrian();
     } catch (e) { toast(e.message, 'error'); }
-  };
-
-  $('#wb-rekap-pilih').onclick = async () => {
-    try {
-      const santri = await API.get('/api/santri');
-      if (!santri.length) return toast('Belum ada santri', 'error');
-      openModal('Tes Kirim Rekap (Pilih Santri)', `
-        <div class="field full"><label>Santri</label>
-          <select id="wr-santri">${santri.map(s => `<option value="${esc(s.id)}">${esc(s.nama)} — ${esc(s.kelas || '-')}</option>`).join('')}</select></div>
-          <p class="hint" style="margin-top:10px">Pesan berisi ringkasan tagihan sisa (per hari ini) + total, dikirim ke <strong>No WA wali</strong> dari Data Santri oleh bot WA. Pastikan bot sudah terhubung.</p>`,
-        `<button class="btn" onclick="closeModal()">Batal</button><button class="btn btn-primary" id="wr-kirim">📤 Antrekan Rekap</button>`);
-      $('#wr-kirim').onclick = async () => {
-        const b = $('#wr-kirim'); b.disabled = true;
-        try {
-          const r = await API.post('/api/wa', { act: 'rekap', santri_ids: [$('#wr-santri').value] });
-          closeModal();
-          toast(r.dibuat ? 'Rekap masuk antrean kirim WhatsApp' : 'Tidak dibuat — santri tanpa No WA', r.dibuat ? '' : 'error');
-          wbAntrian();
-        } catch (e) { toast(e.message, 'error'); b.disabled = false; }
-      };
-    } catch (e) { toast(e.message, 'error'); }
-  };
-  $('#wb-rekap-semua').onclick = async () => {
-    if (!confirm('Kirim rekap tagihan ke SEMUA santri yang masih punya tagihan sisa (lewat bot WA)?')) return;
-    const b = $('#wb-rekap-semua'); b.disabled = true;
-    try {
-      const r = await API.post('/api/wa', { act: 'rekap', semua: true });
-      toast(r.dibuat + ' rekap masuk antrean' + (r.dilewati ? ' · ' + r.dilewati + ' dilewati (tanpa tagihan sisa / tanpa No WA)' : ''));
-      wbAntrian();
-    } catch (e) { toast(e.message, 'error'); }
-    finally { b.disabled = false; }
   };
 
   wbAntrian();

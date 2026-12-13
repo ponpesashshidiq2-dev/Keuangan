@@ -1915,6 +1915,9 @@ function bukti_hapus(array $db, string $path): void {
  * tiap 30 detik) — tanpa server bridge. API di bawah hanya membaca state:
  *   GET  p=wa        -> state utk panel Pengaturan (qr disensor tanpa sesi)
  *   POST p=wa {act:"logout"} -> tulis file perintah logout utk bot + reset state
+ *   POST p=wa {act:"start-bot", mode:"run"|"start"} -> jalankan bot dari panel:
+ *        run = bot/run.ps1 tersembunyi (pemantau auto-restart), start = jendela
+ *        console baru utk bot/start.bat; ditolak (sudah:true) bila heartbeat segar
  *   POST p=wa {act:"rekap", santri_ids[]|santri_id, semua} -> antre pesan rekap
  *   POST p=wa {act:"tes-kirim", no_hp} -> antre pesan percobaan
  * ========================================================= */
@@ -2063,7 +2066,56 @@ if ($p === 'wa') {
             }
             out($state);
         }
-        fail('act tidak dikenal (rekap | tes-kirim | logout)');
+        /* NYALAKAN BOT DARI PANEL: mode 'run' = powershell run.ps1 tersembunyi
+           (menyalakan bot + pemantau auto-restart tiap 15 dtk), 'start' =
+           jendela console baru utk start.bat (QR/console tampil, auto-restart 5 dtk).
+           proc_open memakai descriptor FILE (NUL/log) — TANPA pipe, sehingga
+           panggilan langsung kembali walau bot jalan terus-menerus; tanpa
+           proc_close supaya anak tak pernah ditunggu/dibunuh PHP. */
+        if ($actW === 'start-bot') {
+            $mode = ((string)($body['mode'] ?? '')) === 'start' ? 'start' : 'run';
+            /* deteksi PROSES (bukan heartbeat — bot bisa baru mati <45 dtk tapi
+               heartbeat masih segar): node index.js + pemantau run.ps1 via
+               -EncodedCommand (tanpa masalah kutip) */
+            $ps = '$n = if (Get-CimInstance Win32_Process -Filter "Name=\'node.exe\'" | Where-Object { $_.CommandLine -like \'*index.js*\' } | Select-Object -First 1) {1} else {0};'
+                . ' $m = if (Get-CimInstance Win32_Process -Filter "Name=\'powershell.exe\'" | Where-Object { $_.CommandLine -like \'*run.ps1*\' } | Select-Object -First 1) {1} else {0};'
+                . ' echo "$n $m"';
+            $enc = base64_encode(mb_convert_encoding($ps, 'UTF-16LE', 'UTF-8'));
+            $cek = trim((string)@shell_exec('powershell -NoProfile -NonInteractive -EncodedCommand ' . $enc . ' 2>nul'));
+            $adaNode = $adaMon = false;
+            if (preg_match('/^([01])\s+([01])\s*$/', $cek, $mm)) {
+                $adaNode = $mm[1] === '1';
+                $adaMon  = $mm[2] === '1';
+            }
+            if ($adaNode) {
+                out(['ok' => true, 'sudah' => true, 'mode' => $mode,
+                     'pesan' => 'Bot sudah berjalan — tidak dinyalakan dobel']);
+            }
+            if ($adaMon) {
+                out(['ok' => true, 'sudah' => true, 'mode' => $mode,
+                     'pesan' => 'Pemantau auto-restart sedang jalan — bot menyusul dalam ≤15 detik']);
+            }
+            $log = __DIR__ . '/bot/log/launch.log';
+            if (!is_dir(dirname($log))) { @mkdir(dirname($log), 0777, true); }
+            $desc = [0 => ['file', 'NUL', 'r'], 1 => ['file', $log, 'a'], 2 => ['file', $log, 'a']];
+            if ($mode === 'run') {
+                $cmd = ['powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass',
+                        '-WindowStyle', 'Hidden', '-File', __DIR__ . '/bot/run.ps1'];
+            } else {
+                /* Start-Process membuat jendela console BARU tanpa mewariskan
+                   std-handle file ini — output bot tetap tampil di jendela */
+                $bat = __DIR__ . '/bot/start.bat';
+                $cmd = ['powershell', '-NoProfile', '-Command', "Start-Process -FilePath '$bat'"];
+            }
+            $h = @proc_open($cmd, $desc, $pipes);
+            if (!is_resource($h)) {
+                fail('Gagal menjalankan bot (' . $mode . ') — lihat bot/log/launch.log');
+            }
+            out(['ok' => true, 'mode' => $mode, 'pesan' => $mode === 'run'
+                ? 'Bot dijalankan di latar belakang (auto-restart) — status menyusul dalam beberapa detik'
+                : 'Jendela bot dibuka (mode depan) — QR/console tampil di jendela itu']);
+        }
+        fail('act tidak dikenal (start-bot | rekap | tes-kirim | logout)');
     }
     fail('Method tidak diizinkan', 405);
 }
