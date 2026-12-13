@@ -11260,6 +11260,7 @@ async function pagePengaturan() {
           <button class="btn" id="wb-tes">⚡ Tes Koneksi (Kirim Pesan)</button>
           <button class="btn" id="wb-run" title="Latar belakang + auto-restart (run.bat)">▶️ Nyalakan (Run)</button>
           <button class="btn" id="wb-start" title="Jendela depan: QR/console tampil (start.bat)">🖥️ Nyalakan (Start)</button>
+          <button class="btn" id="wb-coba" title="Lanjutkan auto-reconnect yang sudah berhenti (anti-loop putus-putus)">▶ Coba Sambungkan</button>
           <button class="btn btn-danger" id="wa-logout">⏏️ Logout WhatsApp</button>
         </div>
         <div class="wa-qr-box" style="margin-top:14px">
@@ -11522,7 +11523,7 @@ async function pagePengaturan() {
       }
       const no = st.no || '';
       const badge = $('#wa-status');
-      const label = { logout: 'Belum login', menunggu_scan: 'Menunggu scan', login: 'Terhubung', terputus: 'Menyambung ulang…', botmati: 'Bot mati' };
+      const label = { logout: 'Belum login', menunggu_scan: 'Menunggu scan', login: 'Terhubung', berhenti: 'Berhenti', terputus: 'Menyambung ulang…', botmati: 'Bot mati' };
       if (badge) {
         badge.textContent = label[status] || status || '-';
         badge.className = 'badge ' + (status === 'login' ? 'lunas'
@@ -11567,6 +11568,9 @@ async function pagePengaturan() {
                 cv.innerHTML = '<div class="wa-qr-ph">Pustaka QR<br>tidak termuat</div>';
               }
             }
+          } else if (status === 'berhenti') {
+            cv.innerHTML = '<div class="wa-qr-ph">Sambungan<br>berhenti</div>';
+            if (hint) { hint.hidden = false; hint.textContent = 'Bot berhenti menyambung otomatis (anti-loop putus-putus) — tekan ▶ Coba Sambungkan untuk mencoba lagi. Rincian di "Info bot" di bawah.'; }
           } else if (status === 'terputus') {
             cv.innerHTML = '<div class="wa-qr-ph">Menyambung<br>ulang…</div>';
             if (hint) { hint.hidden = false; hint.textContent = 'Bot sedang menyambung ulang ke WhatsApp — tunggu beberapa detik, lalu tekan Muat Ulang Status.'; }
@@ -11595,6 +11599,16 @@ async function pagePengaturan() {
   $('#wa-logout').onclick = async () => {
     try { await API.post('/api/wa', { act: 'logout' }); toast('Sesi WhatsApp direset'); muatWa(); }
     catch (e) { toast(e.message, 'error'); }
+  };
+  /* lanjutkan auto-reconnect yang berhenti (anti-loop) — perintah 'coba' dibaca
+     bot tiap 3 dtk: hitungan gagal direset lalu start() ulang */
+  const wbc = $('#wb-coba');
+  if (wbc) wbc.onclick = async () => {
+    try {
+      await API.post('/api/wa', { act: 'coba' });
+      toast('Permintaan coba sambung dikirim — proses dalam beberapa detik');
+      setTimeout(() => muatWa(true), 4000);
+    } catch (e) { toast(e.message, 'error'); }
   };
   /* salin kunci sinkron (untuk bot cadangan di komputer lain) */
   const skSalin = $('#wa-sync-copy');

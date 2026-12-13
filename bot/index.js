@@ -74,7 +74,7 @@ if (!API) {
 
 /* ---------- state WA -> data/wa.json (satu-satunya jembatan ke aplikasi) ---------- */
 const state = {
-  status: 'logout',   // logout | menunggu_scan | terputus | login
+  status: 'logout',   // logout | menunggu_scan | terputus | berhenti | login
   qr: '',             // string QR (kosong setelah login)
   no: '',             // nomor WA terhubung
   antre: false,       // loop antre kirim jalan?
@@ -192,6 +192,14 @@ let loginNo = '';
 let sockAktif = null;
 let sambung = false;      // true saat connection === 'open'
 let timerMulai = null;    // jadwal start() ulang — dicegah menumpuk bila 'close' berulang
+/* Anti-loop putus-putus: gagal sambung beruntun -> backoff lalu BERHENTI total
+   (panel melanjutkan lewat tombol "Coba Sambungkan" -> perintah 'coba').
+  440 connectionReplaced berhenti sejak percobaan pertama — Baileys: JANGAN
+   reconnect, sesi sedang dipakai klien lain (dua bot dgn sesi sama saling
+   menendang selamanya = "Menyambung ulang…" tanpa henti di panel). */
+let gagalBerturut = 0;
+const MAKS_ULANG_PUTUS = 6;
+const jedaUlang = (n) => Math.min(3000 * Math.pow(2, n - 1), 60000);   // 3,6,12,24,48,60 dtk
 let infoKirim = '';
 
 /* ---------- penyimpan pesan terkirim utk RETRY WhatsApp ----------
@@ -250,7 +258,7 @@ function ambilKunciSesi() {
     fs.writeSync(fd, String(process.pid));
     fs.closeSync(fd);
     pemilikKunci = true;
-    return;
+    return true;   // WAJIB true — return kosong = falsy = pemilik kunci sendiri malah ditolak
   } catch (e) { /* kunci sudah ada — cek pemiliknya */ }
   let hidup = false;
   try {
@@ -282,7 +290,18 @@ async function prosesPerintah() {
 }
 /* dieksekusi juga bila perintah datang lewat balasan sync (bot cadangan) */
 async function eksekusiPerintah(per) {
-  if (!per || per.aksi !== 'logout') return;
+  if (!per) return;
+  if (per.aksi === 'coba') {
+    try { fs.unlinkSync(FILE_PERINTAH); } catch (e) {}   // klaim dulu — jangan dieksekusi ulang tiap 3 dtk
+    gagalBerturut = 0;
+    if (sambung && sockAktif) { peristiwa('sudah terhubung — coba sambung tidak diperlukan'); return; }
+    console.log('[perintah] coba sambungkan lagi — diminta panel');
+    peristiwa('mencoba menyambungkan lagi (permintaan panel)');
+    if (timerMulai) clearTimeout(timerMulai);
+    timerMulai = setTimeout(() => { timerMulai = null; startDenganUlang(); }, 500);
+    return;
+  }
+  if (per.aksi !== 'logout') return;
   console.log('[perintah] logout diminta aplikasi — mengeluarkan sesi WhatsApp');
   peristiwa('logout diminta dari panel');
   try { if (sockAktif) await sockAktif.logout(); } catch (e) { console.error('[perintah] logout: ' + e.message); }
@@ -504,8 +523,13 @@ async function start() {
     getMessage: async (key) => (key && key.id ? ((pesanTerkirim.get(key.id) || {}).isi || undefined) : undefined)
   });
 
+  const sockLama = sockAktif;
   sockAktif = sock;
   sambung = false;
+  /* socket lama (masih hidup) ditutup SETELAH diganti — dua socket dgn sesi
+     sama = server balas 440 ke kita sendiri; event close socket lama diabaikan
+     guard `sock !== sockAktif` di bawah. */
+  try { if (sockLama && sockLama.ws) sockLama.ws.close(); } catch (e) {}
 
   sock.ev.on('creds.update', saveCreds);
 
@@ -591,6 +615,7 @@ async function start() {
       const no = (sock.user && sock.user.id) || '';
       loginNo = no;
       sambung = true;
+      gagalBerturut = 0;               // sukses login — putus berikutnya mulai hitung baru
       state.status = 'login';
       state.qr = '';
       state.no = no;
@@ -606,22 +631,39 @@ async function start() {
       const code = lastDisconnect && lastDisconnect.error && lastDisconnect.error.output
         ? lastDisconnect.error.output.statusCode : 0;
       const keluar = code === DisconnectReason.loggedOut;
+      const diganti = code === DisconnectReason.connectionReplaced;   // 440: klien lain memakai sesi sama
       loginNo = '';
       sambung = false;
       const pesanErr = (lastDisconnect && lastDisconnect.error && lastDisconnect.error.message) ? String(lastDisconnect.error.message).slice(0, 80) : '';
-      console.log('[close] Terputus (' + code + ')' + (keluar ? ' — sudah keluar' : ' — menyambung ulang…') + (pesanErr ? ' — ' + pesanErr : ''));
+      console.log('[close] Terputus (' + code + ')' + (keluar ? ' — sudah keluar' : '') + (pesanErr ? ' — ' + pesanErr : ''));
       if (keluar) {
+        gagalBerturut = 0;
         state.status = 'logout'; state.qr = ''; state.no = '';
         peristiwa('sesi keluar');
         try { fs.rmSync(SEKSI, { recursive: true, force: true }); } catch (e) {}
         if (timerMulai) clearTimeout(timerMulai);
         timerMulai = setTimeout(() => { timerMulai = null; startDenganUlang(); }, 1500);
       } else {
-        state.status = 'terputus';
-        peristiwa('putus ' + code + (pesanErr ? ' (' + pesanErr + ')' : ''));
-        /* satu jadwal start() ulang — 'close' bisa berulang, jangan menumpuk */
-        if (timerMulai) clearTimeout(timerMulai);
-        timerMulai = setTimeout(() => { timerMulai = null; startDenganUlang(); }, 3000);
+        gagalBerturut++;
+        /* Berhenti anti-loop: 440 sejak percobaan pertama (jangan berebut sesi),
+           gagal biasa setelah MAKS_ULANG_PUTUS percobaan dgn backoff — TIDAK
+           dijadwal ulang; panel melanjutkan lewat tombol "Coba Sambungkan". */
+        if (diganti || gagalBerturut >= MAKS_ULANG_PUTUS) {
+          const alasan = diganti
+            ? 'sesi dipakai koneksi lain (440) — bot berhenti agar tidak berebut; matikan bot/instansi lain lalu tekan Coba Sambungkan'
+            : 'berhenti setelah ' + gagalBerturut + ' percobaan sambung — tekan Coba Sambungkan untuk mencoba lagi';
+          state.status = 'berhenti';
+          peristiwa('putus ' + code + (pesanErr ? ' (' + pesanErr + ')' : '') + ' — ' + alasan);
+          if (timerMulai) { clearTimeout(timerMulai); timerMulai = null; }
+          console.log('[close] auto-reconnect DIHENTIKAN — ' + alasan);
+        } else {
+          const dtk = Math.round(jedaUlang(gagalBerturut) / 1000);
+          state.status = 'terputus';
+          peristiwa('putus ' + code + (pesanErr ? ' (' + pesanErr + ')' : '') + ' — coba ke-' + gagalBerturut + '/' + MAKS_ULANG_PUTUS + ' dalam ' + dtk + ' dtk');
+          /* satu jadwal start() ulang — 'close' bisa berulang, jangan menumpuk */
+          if (timerMulai) clearTimeout(timerMulai);
+          timerMulai = setTimeout(() => { timerMulai = null; startDenganUlang(); }, jedaUlang(gagalBerturut));
+        }
       }
     }
   });
@@ -637,13 +679,23 @@ process.on('SIGTERM', () => process.exit(0));
 process.on('uncaughtException', (e) => { console.error('[fatal] ' + ((e && e.stack) || e)); process.exit(1); });
 process.on('unhandledRejection', (e) => { console.error('[reject] ' + ((e && e.stack) || e)); });
 
-/* start() gagal TIDAK menghentikan proses — catat + coba lagi 10 dtk. */
+/* start() gagal TIDAK menghentikan proses — catat + coba lagi dgn backoff,
+   berhenti total setelah MAKS_ULANG_PUTUS (anti-loop, panel bisa 'coba') */
 function startDenganUlang() {
   start().catch((e) => {
+    gagalBerturut++;
     console.error(e);
-    peristiwa('gagal start: ' + String((e && e.message) || e).slice(0, 120));
+    const pesan = String((e && e.message) || e).slice(0, 120);
+    if (gagalBerturut >= MAKS_ULANG_PUTUS) {
+      state.status = 'berhenti';
+      peristiwa('gagal start ' + gagalBerturut + 'x: ' + pesan + ' — auto-reconnect berhenti; tekan Coba Sambungkan');
+      console.error('[start] auto-reconnect DIHENTIKAN setelah ' + gagalBerturut + ' kegagalan');
+      return;
+    }
+    const dtk = Math.round(jedaUlang(gagalBerturut) / 1000);
+    peristiwa('gagal start: ' + pesan + ' — coba ke-' + gagalBerturut + '/' + MAKS_ULANG_PUTUS + ' dalam ' + dtk + ' dtk');
     if (timerMulai) clearTimeout(timerMulai);
-    timerMulai = setTimeout(() => { timerMulai = null; startDenganUlang(); }, 10000);
+    timerMulai = setTimeout(() => { timerMulai = null; startDenganUlang(); }, jedaUlang(gagalBerturut));
   });
 }
 

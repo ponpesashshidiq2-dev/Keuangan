@@ -2149,7 +2149,7 @@ if ($p === 'wa') {
             $diperbarui = (string)($masuk['diperbarui'] ?? '');
             if (strtotime($diperbarui) === false) { $diperbarui = date('c'); }
             $baru = [
-                'status'     => in_array((string)($masuk['status'] ?? ''), ['logout', 'menunggu_scan', 'terputus', 'login'], true)
+                'status'     => in_array((string)($masuk['status'] ?? ''), ['logout', 'menunggu_scan', 'terputus', 'berhenti', 'login'], true)
                                     ? (string)$masuk['status'] : 'terputus',
                 'qr'         => substr((string)($masuk['qr'] ?? ''), 0, 4000),
                 'no'         => substr((string)($masuk['no'] ?? ''), 0, 40),
@@ -2198,6 +2198,16 @@ if ($p === 'wa') {
                 fail('Gagal menyimpan state WhatsApp (folder data tidak bisa ditulis)');
             }
             out($state);
+        }
+
+        /* LANJUTKAN AUTO-RECONNECT YANG BERHENTI (anti-loop): bot berhenti sendiri
+           setelah gagal sambung beruntun / 440 sesi dipakai klien lain — tombol
+           "Coba Sambungkan" di panel menulis perintah 'coba'; bot membaca tiap 3 dtk,
+           mereset hitungan gagal lalu start() ulang. State TIDAK diubah di sini —
+           bot yang hidup akan menulis status barunya sendiri (sync/baca lokal). */
+        if ($actW === 'coba') {
+            @file_put_contents(__DIR__ . '/data/wa-perintah.json', json_encode(['aksi' => 'coba', 'diperbarui' => date('c')]));
+            out(['ok' => true, 'aksi' => 'coba']);
         }
         /* NYALAKAN BOT DARI PANEL: mode 'run' = powershell run.ps1 tersembunyi
            (menyalakan bot + pemantau auto-restart tiap 15 dtk), 'start' =
