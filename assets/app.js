@@ -469,7 +469,7 @@ const TITLES = {
   'surat-tagihan': ['Surat Tagihan Santri', 'Surat informasi administrasi keuangan — tagihan belum lunas siap cetak'],
   kepulangan: ['Kartu Kepulangan', 'Kartu kepulangan santri: status lunas/rencana bayar/angsur — lihat dan unduh kartu'],
   pengaturan: ['Pengaturan', 'Profil pesantren, backup & data'],
-  kwitansi: ['Kwitansi Penerimaan', 'Pratinjau & cetak kwitansi per nomor BKM — kirim via WhatsApp (antre bot WA)'],
+  kwitansi: ['Kwitansi Penerimaan', 'Pratinjau & cetak kwitansi per nomor BKM — kirim via WhatsApp (antrean WA Bridge)'],
   'mutasi-us': ['Uang Saku', 'Setoran & pembagian uang saku santri — mutasi & rekap saldo per santri'],
   'mutasi-tab': ['Tabungan', 'Setoran & penarikan tabungan santri — mutasi & rekap saldo per santri'],
   'mutasi-lain': ['Tagihan Lain-lain', 'Penerimaan & pengeluaran tagihan lain-lain — mutasi & rekap saldo per santri'],
@@ -2584,7 +2584,7 @@ function modalPembagian(listSantri, kode) {
     });
     $('#pg-info').innerHTML = `<strong>${pilih.size}</strong> santri dipilih — total pembagian <strong>${fmt(t)}</strong>`
       + (terbatas ? ` • <strong>${terbatas}</strong> santri dibatasi sisa saldo terakhir` : '')
-      + ` • pesan info ke wali otomatis diantre (No WA dari Data Santri, dikirim bot)`;
+      + ` • pesan info ke wali otomatis diantre (No WA dari Data Santri, dikirim bridge)`;
   };
   const render = () => {
     const list = rows();
@@ -2775,7 +2775,7 @@ async function pageMutasi(kode, opt) {
     <div class="card card-pad mt no-print" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px">
       <div style="max-width:660px">
         <strong>💰 Pembagian Uang Saku kumulatif</strong>
-        <p class="muted" style="margin:4px 0 0;font-size:12.5px">Satu tombol utk banyak santri — langsung menjadi <strong>jurnal kas keluar (satu nomor BKK)</strong>, daftar pembagian <strong>tersimpan sebagai file PDF</strong>, dan tiap penerima otomatis dikirimi <strong>info transaksi ke WhatsApp wali</strong> lewat bot.</p>
+        <p class="muted" style="margin:4px 0 0;font-size:12.5px">Satu tombol utk banyak santri — langsung menjadi <strong>jurnal kas keluar (satu nomor BKK)</strong>, daftar pembagian <strong>tersimpan sebagai file PDF</strong>, dan tiap penerima otomatis dikirimi <strong>info transaksi ke WhatsApp wali</strong> lewat WA Bridge.</p>
       </div>
       <button class="btn btn-gold" id="m-pembagian">💰 Pembagian Uang Saku</button>
     </div>
@@ -5214,7 +5214,7 @@ function bukaSlip(b, it) {
       <div class="field"><label>No. WhatsApp Guru</label><input id="sl-hp" value="${esc(it.no_wa || '')}" placeholder="0856… / 628…"></div>
       <div class="field full"><label>Pesan WhatsApp</label>
         <textarea id="sl-pesan" rows="7">${esc(pesanSlip(b, it, link))}</textarea>
-        <span class="hint">Slip gaji (JPG) + tautan tanda tangan penerimaan dikirim bersama pesan ini ke antrean bot WhatsApp.</span></div>
+        <span class="hint">Slip gaji (JPG) + tautan tanda tangan penerimaan dikirim bersama pesan ini ke antrean WA Bridge.</span></div>
     </div>`,
     `<button class="btn" id="sl-cetak">🖨️ Cetak</button>
      <button class="btn" id="sl-jpg">⬇ JPG</button>
@@ -5402,7 +5402,7 @@ async function kirimSemuaSlip(b, tombol) {
   if (!confirm('Kirim slip ' + periodeLabel(batch.periode) + ' ke ' + adaWa.length + ' guru secara kumulatif?'
     + (tanpaWa ? '\n\n' + tanpaWa + ' guru tanpa No. WhatsApp dilewati.' : '')
     + (ulang ? '\n' + ulang + ' guru sudah pernah dikirim — akan dikirim ulang.' : '')
-    + '\n\nSlip + tautan tanda tangan masuk antrean bot WhatsApp satu per satu.')) { return; }
+    + '\n\nSlip + tautan tanda tangan masuk antrean WA Bridge satu per satu.')) { return; }
 
   const btn = (tombol && tombol.isConnected) ? tombol : null;
   const teksAwal = btn ? btn.innerHTML : '';
@@ -11179,7 +11179,7 @@ async function pagePengaturan() {
           <div class="field"><label>URL Bridge (contoh: http://127.0.0.1:3210 atau https://wa.example.com)</label>
             <input id="wb-url" placeholder="http://127.0.0.1:3210" value="${esc(p.wa_bridge_url || '')}" autocomplete="off"></div>
           <div class="field"><label>Key Bridge (X-WA-Key)</label>
-            <input id="wb-key" placeholder="WA_KEY di bot (opsional)" value="${esc(p.wa_bridge_key || '')}" autocomplete="off"></div>
+            <input id="wb-key" placeholder="WA_KEY bridge (opsional)" value="${esc(p.wa_bridge_key || '')}" autocomplete="off"></div>
         </div>
         <div class="wb-baris">
           <span class="wb-switch" id="wb-switch"></span>
@@ -11214,8 +11214,8 @@ async function pagePengaturan() {
       <div class="card-pad" style="border-top:1px solid var(--border);padding-bottom:0"><strong>🔑 Login / QR WhatsApp</strong></div>
       <div class="card-pad wa-login">
         <div class="wa-qr-box">
-          <div id="wa-qr" class="wa-qr-cv"><div class="wa-qr-ph">Menunggu QR<br>dari bot…</div></div>
-          <p class="hint" id="wa-qr-hint" style="text-align:center;margin:8px 0 0" hidden>Menunggu QR dari bot…</p>
+          <div id="wa-qr" class="wa-qr-cv"><div class="wa-qr-ph">Menunggu QR<br>dari bridge…</div></div>
+          <p class="hint" id="wa-qr-hint" style="text-align:center;margin:8px 0 0" hidden>Menunggu QR dari bridge…</p>
         </div>
         <div class="wa-side">
           <div class="flex" style="gap:8px;flex-wrap:wrap">
@@ -11223,7 +11223,7 @@ async function pagePengaturan() {
             <button class="btn btn-danger" id="wa-logout">⏏️ Keluar</button>
           </div>
           <p class="hint" id="wa-scan-hint" hidden><strong>Scan QR:</strong> buka WhatsApp di HP → <strong>Perangkat tertaut → Tautkan perangkat</strong>, lalu scan QR di kotak kiri.</p>
-          <p class="hint">Bot WA Web (Baileys) mengirim QR/status ke <code>POST api.php?p=wa</code> — QR tampil di kotak ini hanya saat bot WA belum login.</p>
+          <p class="hint">WA Bridge (Baileys) mengirim QR/status ke <code>POST api.php?p=wa</code> — QR tampil di kotak ini hanya saat WA belum terhubung.</p>
           <p class="hint muted" id="wa-updated"></p>
         </div>
       </div>
@@ -11402,7 +11402,7 @@ async function pagePengaturan() {
     } catch (e) { toast(e.message, 'error'); }
   };
 
-  /* --- login WhatsApp: QR barcode (tampil hanya saat bot WA belum login) --- */
+  /* --- login WhatsApp: QR barcode (tampil hanya saat WA belum terhubung) --- */
   const muatWa = async () => {
     if (window.__waMemuat) return;          /* jangan tumpuk — cek bridge bisa lambat */
     window.__waMemuat = true;
@@ -11433,13 +11433,13 @@ async function pagePengaturan() {
       }
       const up = $('#wa-updated');
       if (up) up.textContent = [
-        no ? 'Nomor bot: ' + no : '',
+        no ? 'Nomor WA: ' + no : '',
         brR && brR.ok ? 'Bridge: terhubung' + (brR.rtt_ms ? ' (' + brR.rtt_ms + ' ms)' : '') : '',
-        (br && br.info) ? 'Info bot: ' + br.info : '',
+        (br && br.info) ? 'Info bridge: ' + br.info : '',
         (br && br.antre !== undefined) ? 'Loop antre: ' + (br.antre ? 'jalan' : 'MATI') : '',
         (br && br.node) ? 'Node ' + br.node : '',
         (br && br.api) ? 'API: ' + br.api : '',
-        (br && br.api_err) ? '⚠ Error API bot: ' + br.api_err : '',
+        (br && br.api_err) ? '⚠ Error API bridge: ' + br.api_err : '',
         (br && br.kirim) ? 'Kirim terakhir: ' + br.kirim : '',
         st.diperbarui ? 'Terakhir diperbarui: ' + st.diperbarui : ''
       ].filter(Boolean).join(' • ');
@@ -11448,7 +11448,7 @@ async function pagePengaturan() {
         const box = cv.closest('.wa-qr-box');
         const hint = $('#wa-qr-hint');
         const scanHint = $('#wa-scan-hint');
-        /* QR (dan petunjuk Scan QR) hanya muncul saat bot WA belum login */
+        /* QR (dan petunjuk Scan QR) hanya muncul saat WA belum terhubung */
         if (status === 'login') {
           if (box) box.hidden = true;
           if (scanHint) scanHint.hidden = true;
@@ -11474,10 +11474,10 @@ async function pagePengaturan() {
             /* bridge bilang bot belum login padahal terakhir login — biasanya
                bot baru restart / koneksi WA terputus sesaat, tunggu dulu */
             cv.innerHTML = '<div class="wa-qr-ph">Menyambung<br>ulang…</div>';
-            if (hint) { hint.hidden = false; hint.textContent = 'Bot sedang menyambung ulang ke WhatsApp — tunggu beberapa detik, lalu tekan Cek Status Bridge.'; }
+            if (hint) { hint.hidden = false; hint.textContent = 'Bridge sedang menyambung ulang ke WhatsApp — tunggu beberapa detik, lalu tekan Cek Status Bridge.'; }
           } else {
-            cv.innerHTML = '<div class="wa-qr-ph">Menunggu QR<br>dari bot…</div>';
-            if (hint) { hint.hidden = false; hint.textContent = 'Menunggu QR dari bot — bot mengirim lewat POST api.php?p=wa.'; }
+            cv.innerHTML = '<div class="wa-qr-ph">Menunggu QR<br>dari bridge…</div>';
+            if (hint) { hint.hidden = false; hint.textContent = 'Menunggu QR dari bridge — bridge mengirim lewat POST api.php?p=wa.'; }
           }
         }
       }
@@ -11533,12 +11533,12 @@ async function pagePengaturan() {
     await muatWa();                              /* segarkan badge + area QR dari status bridge */
     if (!senyap) {
       if (r.ok && login) {
-        let t = 'Bridge aktif — bot login' + (d.no ? ' (' + d.no + ')' : '');
+        let t = 'Bridge aktif — WA terhubung' + (d.no ? ' (' + d.no + ')' : '');
         if (d.antre === false) t += ' — ⚠ loop antre MATI';
         if (d.api_err) t += ' — ⚠ Error API: ' + d.api_err;
         toast(t, (d.antre === false || d.api_err) ? 'error' : '');
       }
-      else if (r.ok) toast('Bridge terhubung, tetapi bot BELUM login — ' + (d.info || 'scan QR di bawah'), 'error');
+      else if (r.ok) toast('Bridge terhubung, tetapi WA BELUM terhubung — ' + (d.info || 'scan QR di bawah'), 'error');
       else toast('Bridge HTTP ' + (r.http || '?') + (r.error ? ': ' + r.error : (r.teks ? ' — ' + r.teks : '')), 'error');
     }
     return r;
@@ -11562,7 +11562,7 @@ async function pagePengaturan() {
     try {
       await wbSimpan();
       const r = await API.get('/api/wa?act=bridge');
-      if (r.ok) toast('Bridge terhubung — HTTP ' + r.http + ', ' + r.rtt_ms + ' ms' + (r.data && r.data.login ? ' (bot login)' : ''));
+      if (r.ok) toast('Bridge terhubung — HTTP ' + r.http + ', ' + r.rtt_ms + ' ms' + (r.data && r.data.login ? ' (WA terhubung)' : ''));
       else toast('Gagal: ' + (r.error || ('HTTP ' + r.http)) + (r.teks ? ' — ' + r.teks : ''), 'error');
     } catch (e) { toast(e.message, 'error'); }
     finally { b.disabled = false; }
@@ -11606,7 +11606,7 @@ async function pagePengaturan() {
       const lg = $('#wb-antri-log');
       if (lg) {
         const arr = r.log || [];
-        const lbl = { dibuat: '➕ dibuat', diambil: '🤖 diambil bot', terkirim: '✔ terkirim',
+        const lbl = { dibuat: '➕ dibuat', diambil: '🤖 diambil bridge', terkirim: '✔ terkirim',
                       gagal: '✖ gagal', diulang: '🔁 diulang', dipulihkan: '♻ dipulihkan',
                       dibatal: '🚫 dibatal', dihapus: '🗑 dihapus' };
         const tip = { kas: 'Info kas', rekap: 'Rekap', akun: 'Akun', gaji: 'Slip gaji',
@@ -11644,7 +11644,7 @@ async function pagePengaturan() {
       openModal('Tes Kirim Rekap (Pilih Santri)', `
         <div class="field full"><label>Santri</label>
           <select id="wr-santri">${santri.map(s => `<option value="${esc(s.id)}">${esc(s.nama)} — ${esc(s.kelas || '-')}</option>`).join('')}</select></div>
-        <p class="hint" style="margin-top:10px">Pesan berisi ringkasan tagihan sisa (per hari ini) + total, dikirim ke <strong>No WA wali</strong> dari Data Santri melalui antrean bot. Pastikan bridge &amp; bot sudah login.</p>`,
+        <p class="hint" style="margin-top:10px">Pesan berisi ringkasan tagihan sisa (per hari ini) + total, dikirim ke <strong>No WA wali</strong> dari Data Santri melalui WA Bridge. Pastikan bridge sudah terhubung.</p>`,
         `<button class="btn" onclick="closeModal()">Batal</button><button class="btn btn-primary" id="wr-kirim">📤 Antrekan Rekap</button>`);
       $('#wr-kirim').onclick = async () => {
         const b = $('#wr-kirim'); b.disabled = true;
@@ -11658,7 +11658,7 @@ async function pagePengaturan() {
     } catch (e) { toast(e.message, 'error'); }
   };
   $('#wb-rekap-semua').onclick = async () => {
-    if (!confirm('Kirim rekap tagihan ke SEMUA santri yang masih punya tagihan sisa (melalui antrean bot)?')) return;
+    if (!confirm('Kirim rekap tagihan ke SEMUA santri yang masih punya tagihan sisa (melalui WA Bridge)?')) return;
     const b = $('#wb-rekap-semua'); b.disabled = true;
     try {
       const r = await API.post('/api/wa', { act: 'rekap', semua: true });

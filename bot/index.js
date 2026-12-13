@@ -6,7 +6,7 @@
  *   2. API_URL=https://domainanda/api.php node index.js
  *      atau buat bot/config.json berisi { "api_url": "https://domainanda/api.php" }
  *   3. QR muncul di menu Pengaturan aplikasi (panel Login WhatsApp) — hanya
- *      saat bot WA belum login; scan dari HP: WhatsApp -> Perangkat
+ *      saat WA belum terhubung; scan dari HP: WhatsApp -> Perangkat
  *      tertaut -> Tautkan perangkat. (kode pairing masih bisa diminta lewat
  *      API POST p=wa {act:'pair', no}; tombolnya sudah dihapus dari UI)
  *
