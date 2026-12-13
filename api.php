@@ -2078,7 +2078,7 @@ if ($p === 'wa') {
                heartbeat masih segar): node index.js + pemantau run.ps1 via
                -EncodedCommand (tanpa masalah kutip) */
             $ps = '$n = if (Get-CimInstance Win32_Process -Filter "Name=\'node.exe\'" | Where-Object { $_.CommandLine -like \'*index.js*\' } | Select-Object -First 1) {1} else {0};'
-                . ' $m = if (Get-CimInstance Win32_Process -Filter "Name=\'powershell.exe\'" | Where-Object { $_.CommandLine -like \'*run.ps1*\' } | Select-Object -First 1) {1} else {0};'
+                . ' $m = if (Get-CimInstance Win32_Process -Filter "Name=\'powershell.exe\'" | Where-Object { $_.CommandLine -like \'*-File*run.ps1*\' } | Select-Object -First 1) {1} else {0};'
                 . ' echo "$n $m"';
             $enc = base64_encode(mb_convert_encoding($ps, 'UTF-16LE', 'UTF-8'));
             $cek = trim((string)@shell_exec('powershell -NoProfile -NonInteractive -EncodedCommand ' . $enc . ' 2>nul'));
@@ -2086,6 +2086,10 @@ if ($p === 'wa') {
             if (preg_match('/^([01])\s+([01])\s*$/', $cek, $mm)) {
                 $adaNode = $mm[1] === '1';
                 $adaMon  = $mm[2] === '1';
+            } elseif ($cek !== '') {
+                /* keluaran detector tak terduga — simpan utk diagnosis */
+                @file_put_contents(__DIR__ . '/bot/log/launch.log',
+                    '[' . date('c') . '] detector aneh: ' . str_replace("\n", ' | ', $cek) . "\n", FILE_APPEND);
             }
             if ($adaNode) {
                 out(['ok' => true, 'sudah' => true, 'mode' => $mode,
@@ -2109,8 +2113,22 @@ if ($p === 'wa') {
             }
             $h = @proc_open($cmd, $desc, $pipes);
             if (!is_resource($h)) {
-                fail('Gagal menjalankan bot (' . $mode . ') — lihat bot/log/launch.log');
+                /* gagal sesaat (mis. file sedang dipegang / CreateProcess ditolak AV):
+                   catat penyebab aslinya, jeda sebentar, coba sekali lagi */
+                $e1 = error_get_last();
+                @file_put_contents($log, '[' . date('c') . '] spawn ' . $mode . ' GAGAL (percobaan 1): '
+                    . (isset($e1['message']) ? $e1['message'] : 'proc_open tanpa pesan') . "\n", FILE_APPEND);
+                usleep(500000);
+                $desc = [0 => ['file', 'NUL', 'r'], 1 => ['file', $log, 'a'], 2 => ['file', $log, 'a']];
+                $h = @proc_open($cmd, $desc, $pipes);
             }
+            if (!is_resource($h)) {
+                $e2 = error_get_last();
+                $detail = isset($e2['message']) ? $e2['message'] : 'lihat bot/log/launch.log';
+                @file_put_contents($log, '[' . date('c') . '] spawn ' . $mode . ' GAGAL (percobaan 2): ' . $detail . "\n", FILE_APPEND);
+                fail('Gagal menjalankan bot (' . $mode . ') — ' . $detail);
+            }
+            @file_put_contents($log, '[' . date('c') . '] spawn ' . $mode . ' OK' . "\n", FILE_APPEND);
             out(['ok' => true, 'mode' => $mode, 'pesan' => $mode === 'run'
                 ? 'Bot dijalankan di latar belakang (auto-restart) — status menyusul dalam beberapa detik'
                 : 'Jendela bot dibuka (mode depan) — QR/console tampil di jendela itu']);

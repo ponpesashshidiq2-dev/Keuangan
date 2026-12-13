@@ -5,7 +5,7 @@ $mati = 0
 # PEMANTAU auto-restart dimatikan PERTAMA kali - kalau tidak, bot yang barusan
 # dimatikan langsung dinyalakan lagi oleh bot\run.ps1 / jendela bot\start.bat
 Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -ErrorAction SilentlyContinue |
-    Where-Object { $_.CommandLine -like '*run.ps1*' } | ForEach-Object {
+    Where-Object { $_.CommandLine -like '*-File*run.ps1*' } | ForEach-Object {
         Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue
         Write-Host "[bot] pemantau auto-restart run.ps1 (pid $($_.ProcessId)) dimatikan"; $mati++
     }
