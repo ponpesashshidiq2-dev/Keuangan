@@ -1138,7 +1138,7 @@ tbody tr:hover td.rc-belum { background: #fee2e2; }
   box-shadow: 0 6px 24px rgba(0, 0, 0, .55);
 }
 
-/* ---------------- Login WhatsApp (QR / kode pairing) ---------------- */
+/* ---------------- Login WhatsApp (QR) ---------------- */
 .wa-login { display: flex; gap: 22px; flex-wrap: wrap; align-items: flex-start; }
 .wa-qr-box { flex: 0 0 auto; text-align: center; }
 #wa-qr, .wa-qr-cv { border: 1px solid var(--border); border-radius: 12px; background: #fff; display: flex; align-items: center; justify-content: center; overflow: hidden; }
@@ -1146,11 +1146,6 @@ tbody tr:hover td.rc-belum { background: #fee2e2; }
 #wa-qr img, #wa-qr canvas { display: block; margin: 0 auto; }
 .wa-qr-ph { color: #94a3b8; font-size: 14px; text-align: center; line-height: 1.6; padding: 40px 10px; }
 .wa-side { flex: 1 1 320px; min-width: 280px; }
-.wa-kode {
-  font-size: 28px; font-weight: 800; letter-spacing: 5px; color: var(--gold-soft);
-  background: #eef6ff; border: 1.5px dashed #1976d2; border-radius: 10px;
-  padding: 10px 14px; text-align: center; margin: 8px 0 12px; font-variant-numeric: tabular-nums;
-}
 
 /* ---------------- Koneksi WA Bridge (panel Pengaturan) ---------------- */
 .wb-baris { display: flex; align-items: center; gap: 10px; margin: 14px 0; font-size: 13.5px; }

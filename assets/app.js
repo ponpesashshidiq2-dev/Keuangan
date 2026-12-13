@@ -11211,27 +11211,19 @@ async function pagePengaturan() {
           </div>
         </div>
       </div>
-      <div class="card-pad" style="border-top:1px solid var(--border);padding-bottom:0"><strong>🔑 Login / QR &amp; Kode Pairing</strong></div>
+      <div class="card-pad" style="border-top:1px solid var(--border);padding-bottom:0"><strong>🔑 Login / QR WhatsApp</strong></div>
       <div class="card-pad wa-login">
         <div class="wa-qr-box">
           <div id="wa-qr" class="wa-qr-cv"><div class="wa-qr-ph">Menunggu QR<br>dari bot…</div></div>
           <p class="hint" id="wa-qr-hint" style="text-align:center;margin:8px 0 0" hidden>Menunggu QR dari bot…</p>
         </div>
         <div class="wa-side">
-          <label style="font-weight:600">🔑 Kode Pairing (8 karakter)</label>
-          <div class="wa-kode" id="wa-kode">— — — — — — — —</div>
-          <div class="field mt">
-            <label>Nomor Telepon WhatsApp (HP yang akan ditautkan)</label>
-            <input id="wa-no" placeholder="081234567890" inputmode="tel" autocomplete="tel">
-          </div>
           <div class="flex" style="gap:8px;flex-wrap:wrap">
-            <button class="btn btn-primary" id="wa-gen">🔑 Minta Kode Pairing</button>
             <button class="btn" id="wa-refresh">🔄 Muat Status</button>
             <button class="btn btn-danger" id="wa-logout">⏏️ Keluar</button>
           </div>
-          <p class="hint"><strong>Cara 1 — Scan QR:</strong> buka WhatsApp di HP → <strong>Perangkat tertaut → Tautkan perangkat</strong>, lalu scan QR di kotak kiri.</p>
-          <p class="hint"><strong>Cara 2 — Kode pairing:</strong> isi nomor telepon di atas → klik <strong>Minta Kode Pairing</strong> → tunggu kode 8 karakter muncul → di HP buka WhatsApp → <strong>Perangkat tertaut → Tautkan dengan nomor telepon</strong> → masukkan kode itu. Kode pairing <em>hanya bisa dibuat saat bot sedang berjalan</em> (<code>node bot/index.js</code>).</p>
-          <p class="hint">Bot WA Web (Baileys) mengirim QR/status ke <code>POST api.php?p=wa</code> dan memproses permintaan kode pairing — QR akan tampil di kotak ini.</p>
+          <p class="hint" id="wa-scan-hint" hidden><strong>Scan QR:</strong> buka WhatsApp di HP → <strong>Perangkat tertaut → Tautkan perangkat</strong>, lalu scan QR di kotak kiri.</p>
+          <p class="hint">Bot WA Web (Baileys) mengirim QR/status ke <code>POST api.php?p=wa</code> — QR tampil di kotak ini hanya saat WA bridge tidak terhubung.</p>
           <p class="hint muted" id="wa-updated"></p>
         </div>
       </div>
@@ -11410,7 +11402,7 @@ async function pagePengaturan() {
     } catch (e) { toast(e.message, 'error'); }
   };
 
-  /* --- login WhatsApp: QR barcode / kode pairing --- */
+  /* --- login WhatsApp: QR barcode (tampil hanya saat WA bridge tidak terhubung) --- */
   const muatWa = async () => {
     if (window.__waMemuat) return;          /* jangan tumpuk — cek bridge bisa lambat */
     window.__waMemuat = true;
@@ -11439,10 +11431,6 @@ async function pagePengaturan() {
         badge.className = 'badge ' + (status === 'login' ? 'lunas'
           : (status === 'menunggu_scan' || status === 'kode_aktif' || status === 'meminta_kode' || status === 'reconnect') ? 'sebagian' : 'belum');
       }
-      const kd = $('#wa-kode');
-      if (kd) kd.textContent = st.kode ? String(st.kode).split('').join(' ') : '— — — — — — — —';
-      const inNo = $('#wa-no');
-      if (inNo && !inNo.value && no) inNo.value = String(no);
       const up = $('#wa-updated');
       if (up) up.textContent = [
         no ? 'Nomor bot: ' + no : '',
@@ -11459,12 +11447,15 @@ async function pagePengaturan() {
       if (cv) {
         const box = cv.closest('.wa-qr-box');
         const hint = $('#wa-qr-hint');
-        if (status === 'login') {
-          /* sudah connect — sembunyikan area QR (tidak perlu scan) */
+        const scanHint = $('#wa-scan-hint');
+        const bridgeOk = !!(brR && brR.ok);
+        /* QR (dan petunjuk Scan QR) hanya muncul jika WA bridge TIDAK terhubung */
+        if (bridgeOk) {
           if (box) box.hidden = true;
+          if (scanHint) scanHint.hidden = true;
         } else {
-          /* belum connect (hasil cek status bridge) — tampilkan QR */
           if (box) box.hidden = false;
+          if (scanHint) scanHint.hidden = false;
           if (st.qr) {
             if (hint) { hint.hidden = false; hint.textContent = 'Scan QR ini dari HP: WhatsApp → Perangkat tertaut → Tautkan perangkat.'; }
             cv.innerHTML = '';
@@ -11497,15 +11488,6 @@ async function pagePengaturan() {
     muatWa();
   }, 4000);
   $('#wa-refresh').onclick = muatWa;
-  $('#wa-gen').onclick = async () => {
-    const no = ($('#wa-no') ? $('#wa-no').value : '').trim();
-    if (!no) return toast('Isi nomor telepon WhatsApp dulu', 'error');
-    try {
-      await API.post('/api/wa', { act: 'pair', no });
-      toast('Permintaan kode dikirim — tunggu beberapa detik (bot harus berjalan)');
-      muatWa();
-    } catch (e) { toast(e.message, 'error'); }
-  };
   $('#wa-logout').onclick = async () => {
     try { await API.post('/api/wa', { act: 'logout' }); toast('Sesi WhatsApp direset'); muatWa(); }
     catch (e) { toast(e.message, 'error'); }

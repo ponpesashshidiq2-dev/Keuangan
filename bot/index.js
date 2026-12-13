@@ -5,10 +5,10 @@
  *   1. npm install          (di folder bot/)
  *   2. API_URL=https://domainanda/api.php node index.js
  *      atau buat bot/config.json berisi { "api_url": "https://domainanda/api.php" }
- *   3. QR muncul di menu Pengaturan aplikasi (panel Login WhatsApp) — scan dari
- *      HP: WhatsApp -> Perangkat tertaut -> Tautkan perangkat; ATAU isi nomor
- *      telepon di panel -> "Minta Kode Pairing" -> masukkan kode 8 karakter di
- *      HP: WhatsApp -> Perangkat tertaut -> Tautkan dengan nomor telepon.
+ *   3. QR muncul di menu Pengaturan aplikasi (panel Login WhatsApp) — hanya
+ *      saat WA bridge tidak terhubung; scan dari HP: WhatsApp -> Perangkat
+ *      tertaut -> Tautkan perangkat. (kode pairing masih bisa diminta lewat
+ *      API POST p=wa {act:'pair', no}; tombolnya sudah dihapus dari UI)
  *
  * Shared hosting (Node.js tersedia, mis. cPanel "Setup Node.js App"):
  *   - upload folder bot/ ke hosting, jalankan `npm install` lewat terminal hosting
