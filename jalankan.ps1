@@ -8,6 +8,14 @@ New-Item -ItemType Directory -Force -Path $log | Out-Null
 
 $API_PORT = 8099
 
+# Bot lokal bisa dimatikan total via bot/config.json -> "nonaktif": true
+# (WhatsApp hanya jalan di hosting — dua bot dgn sesi sama = WA saling menendang)
+$BotNonaktif = $false
+try {
+    $cfg = Get-Content (Join-Path $root 'bot\config.json') -Raw -ErrorAction Stop | ConvertFrom-Json
+    $BotNonaktif = ($cfg.nonaktif -eq $true -or $cfg.nonaktif -eq 'true')
+} catch { $BotNonaktif = $false }
+
 function PortHidup([int]$port) {
     $null -ne (Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction SilentlyContinue | Select-Object -First 1)
 }
@@ -48,6 +56,11 @@ function NyalakanApi {
 }
 
 function NyalakanBot {
+    if ($BotNonaktif) {
+        Write-Host '[bot] NONAKTIF - bot lokal sengaja dimatikan (bot/config.json: nonaktif=true)' -ForegroundColor Yellow
+        Write-Host '[bot] WhatsApp hanya dijalankan di hosting; hapus flag itu utk menyalakan bot lokal' -ForegroundColor Yellow
+        return
+    }
     if (ProsesAda "Name='node.exe'" | Where-Object { $_.CommandLine -like '*index.js*' }) {
         Write-Host '[bot] proses node index.js sudah berjalan'; return
     }
@@ -64,6 +77,7 @@ function Status {
     $botOk = [bool](ProsesAda "Name='node.exe'" | Where-Object { $_.CommandLine -like '*index.js*' })
     Write-Host ''
     Write-Host ("Status: API = " + $(if ($apiOk) { 'HIDUP' } else { 'MATI' }) + "  |  Bot = " + $(if ($botOk) { 'HIDUP' } else { 'MATI' }))
+    if ($BotNonaktif) { Write-Host 'Bot lokal NONAKTIF (bot/config.json) - WhatsApp hanya dijalankan di hosting' -ForegroundColor Yellow }
     if ($apiOk) {
         try {
             $v = Invoke-RestMethod "http://127.0.0.1:$API_PORT/api.php?p=versi" -TimeoutSec 4
@@ -91,7 +105,7 @@ if ($Jaga) {
     while ($true) {
         Start-Sleep -Seconds 15
         if (-not (PortHidup $API_PORT)) { Write-Host "[$(Get-Date -Format 'HH:mm:ss')] API mati - menyalakan ulang..."; NyalakanApi }
-        if (-not (ProsesAda "Name='node.exe'" | Where-Object { $_.CommandLine -like '*index.js*' })) {
+        if (-not $BotNonaktif -and -not (ProsesAda "Name='node.exe'" | Where-Object { $_.CommandLine -like '*index.js*' })) {
             Write-Host "[$(Get-Date -Format 'HH:mm:ss')] Bot mati - menyalakan ulang..."; NyalakanBot
         }
     }

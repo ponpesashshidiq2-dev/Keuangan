@@ -21,6 +21,10 @@
  *     otomatis ditolak bila di sana ada bot lain yang masih segar.
  *
  * Kredensial WhatsApp ada di bot/sesi/ — jangan dibagikan.
+ *
+ * Bot lokal dimatikan total: isi bot/config.json dengan "nonaktif": true —
+ * proses keluar sebelum buka socket WA (pakai bila WhatsApp hanya jalan di
+ * hosting; dua bot dgn sesi sama = WA saling menendang / putus-putus terus).
  */
 /* Baileys 7.x ESM-only -> muat lewat dynamic import (bot tetap CommonJS);
    diresolve saat start() sebelum koneksi dibuka */
@@ -38,6 +42,17 @@ const KONFIG = (() => {
   try { return JSON.parse(fs.readFileSync(path.join(__dirname, 'config.json'), 'utf8')); }
   catch (e) { return {}; }
 })();
+/* SAKELAR MATI TOTAL: bila bot/config.json berisi "nonaktif": true proses ini
+   keluar sebelum menyentuh sesi/lock — dipakai saat WhatsApp HANYA boleh
+   jalan di hosting. Dua bot (lokal + hosting) memakai sesi/akun yang sama =
+   WhatsApp saling menendang, panel terus "Menyambung ulang…" (408 conflict). */
+if (KONFIG.nonaktif === true || KONFIG.nonaktif === 'true' || process.env.BOT_NONAKTIF === '1') {
+  console.log('[nonaktif] Bot lokal DIMATIKAN (bot/config.json: "nonaktif": true).');
+  console.log('[nonaktif] WhatsApp hanya dijalankan di HOSTING — bot lokal & hosting bersama-sama');
+  console.log('[nonaktif] memakai sesi yang sama membuat koneksi saling menendang (putus-putus terus).');
+  console.log('[nonaktif] Aktifkan lagi lokal: hapus "nonaktif" dari bot/config.json, lalu jalankan ulang.');
+  process.exit(0);
+}
 const API = String(process.env.API_URL || KONFIG.api_url || '').replace(/\/+$/, '');
 /* mode CADANGAN: state QR/heartbeat ikut dikirim ke server LAIN (mis. panel
    hosting) supaya QR bot lokal tampil di panel sana — isi bot/config.json:

@@ -2208,6 +2208,18 @@ if ($p === 'wa') {
            proc_close supaya anak tak pernah ditunggu/dibunuh PHP. */
         if ($actW === 'start-bot') {
             $mode = ((string)($body['mode'] ?? '')) === 'start' ? 'start' : 'run';
+            /* bot lokal sengaja dimatikan total (bot/config.json -> "nonaktif": true):
+               jangan spawn — panel langsung menerima pesan jelas, bukan bot yang
+               nyala lalu mati sendiri. Dipakai bila WhatsApp hanya boleh jalan di
+               hosting (dua bot dgn sesi sama = saling menendang / putus-putus). */
+            $cfgBot = [];
+            if (is_file(__DIR__ . '/bot/config.json')) {
+                $tmpCfg = json_decode((string)@file_get_contents(__DIR__ . '/bot/config.json'), true);
+                if (is_array($tmpCfg)) { $cfgBot = $tmpCfg; }
+            }
+            if (!empty($cfgBot['nonaktif']) && $cfgBot['nonaktif'] !== 'false') {
+                fail('Bot lokal dinonaktifkan (bot/config.json: "nonaktif": true) — WhatsApp hanya dijalankan di hosting supaya tidak bentrok. Untuk menyalakan bot lokal, hapus flag itu dari bot/config.json.');
+            }
             /* deteksi PROSES (bukan heartbeat — bot bisa baru mati <45 dtk tapi
                heartbeat masih segar): node index.js + pemantau run.ps1 via
                -EncodedCommand (tanpa masalah kutip) */

@@ -10,6 +10,18 @@ $root = if ($PSScriptRoot) { $PSScriptRoot }
 $log  = Join-Path $root 'log'
 New-Item -ItemType Directory -Force -Path $log | Out-Null
 
+# SAKELAR MATI TOTAL: config.json "nonaktif": true -> bot lokal tak boleh jalan
+# (WhatsApp hanya di hosting; dua bot dgn sesi sama = WA saling menendang)
+try {
+    $cfg = Get-Content (Join-Path $root 'config.json') -Raw -ErrorAction Stop | ConvertFrom-Json
+    if ($cfg.nonaktif -eq $true -or $cfg.nonaktif -eq 'true') {
+        Write-Host '[bot] Bot lokal NONAKTIF (config.json: "nonaktif": true) - tidak dinyalakan.' -ForegroundColor Yellow
+        Write-Host '[bot] WhatsApp hanya dijalankan di hosting agar koneksi tidak saling menendang.' -ForegroundColor Yellow
+        Write-Host '[bot] Untuk menyalakan bot lokal lagi: hapus "nonaktif" dari config.json, lalu jalankan ulang.' -ForegroundColor Yellow
+        exit 0
+    }
+} catch { }
+
 function ProsesBot {
     Get-CimInstance Win32_Process -Filter "Name='node.exe'" -ErrorAction SilentlyContinue |
         Where-Object { $_.CommandLine -like '*index.js*' } | Select-Object -First 1
