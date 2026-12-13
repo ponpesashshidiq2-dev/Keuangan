@@ -1,4 +1,4 @@
-# Menyalakan server API (php -S :8099) + Bot WA (node :3210) - lewat jalankan.bat
+# Menyalakan server API (php -S :8099) + Bot WA (node, tanpa port - status di data/wa.json) - lewat jalankan.bat
 # Paksa ulang:  .\jalankan.ps1        Mode jaga (auto-restart):  .\jalankan.ps1 -Jaga
 param([switch]$Jaga)
 
@@ -7,7 +7,6 @@ $log  = Join-Path $root 'log'
 New-Item -ItemType Directory -Force -Path $log | Out-Null
 
 $API_PORT = 8099
-$BOT_PORT = 3210
 
 function PortHidup([int]$port) {
     $null -ne (Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction SilentlyContinue | Select-Object -First 1)
@@ -52,17 +51,17 @@ function NyalakanBot {
     if (ProsesAda "Name='node.exe'" | Where-Object { $_.CommandLine -like '*index.js*' }) {
         Write-Host '[bot] proses node index.js sudah berjalan'; return
     }
-    if (PortHidup $BOT_PORT) { Write-Host "[bot] sudah hidup di 127.0.0.1:$BOT_PORT"; return }
     if (-not (Get-Command node -ErrorAction SilentlyContinue)) { Write-Host '[bot] GAGAL - node tidak ditemukan di PATH' -ForegroundColor Red; return }
     MulaiProses 'node' @('index.js') (Join-Path $root 'bot') (Join-Path $log 'bot.log') (Join-Path $log 'bot-err.log')
     Start-Sleep -Seconds 3
-    if (PortHidup $BOT_PORT) { Write-Host "[bot] HIDUP - bridge 127.0.0.1:$BOT_PORT" -ForegroundColor Green }
-    else { Write-Host "[bot] GAGAL - cek log\bot-err.log" -ForegroundColor Red }
+    if (ProsesAda "Name='node.exe'" | Where-Object { $_.CommandLine -like '*index.js*' }) {
+        Write-Host '[bot] HIDUP (status/QR: aplikasi > Pengaturan > WhatsApp)' -ForegroundColor Green
+    } else { Write-Host '[bot] GAGAL - cek log\bot-err.log' -ForegroundColor Red }
 }
 
 function Status {
     $apiOk = PortHidup $API_PORT
-    $botOk = PortHidup $BOT_PORT
+    $botOk = [bool](ProsesAda "Name='node.exe'" | Where-Object { $_.CommandLine -like '*index.js*' })
     Write-Host ''
     Write-Host ("Status: API = " + $(if ($apiOk) { 'HIDUP' } else { 'MATI' }) + "  |  Bot = " + $(if ($botOk) { 'HIDUP' } else { 'MATI' }))
     if ($apiOk) {
@@ -73,12 +72,11 @@ function Status {
     }
     if ($botOk) {
         try {
-            $cfg = Get-Content (Join-Path $root 'bot\config.json') -Raw | ConvertFrom-Json
-            $h = @{}; if ($cfg.wa_key) { $h['X-WA-Key'] = $cfg.wa_key }
-            $b = Invoke-RestMethod "http://127.0.0.1:$BOT_PORT/" -Headers $h -TimeoutSec 4
-            if ($b.login) { Write-Host "Bridge: bot LOGIN $($b.no)" -ForegroundColor Green }
-            else { Write-Host 'Bridge: hidup tapi bot BELUM login - buka Pengaturan, scan QR' -ForegroundColor Yellow }
-        } catch { Write-Host 'Bridge port terbuka tapi tidak merespons' -ForegroundColor Yellow }
+            $wa = Get-Content (Join-Path $root 'data\wa.json') -Raw -ErrorAction Stop | ConvertFrom-Json
+            if ($wa.status -eq 'login') { Write-Host "WA: terhubung $($wa.no)" -ForegroundColor Green }
+            elseif ($wa.status -eq 'menunggu_scan') { Write-Host 'WA: menunggu scan QR - buka Pengaturan > WhatsApp' -ForegroundColor Yellow }
+            else { Write-Host "WA: $($wa.status)" -ForegroundColor Yellow }
+        } catch { Write-Host 'Bot hidup - menunggu data (data/wa.json belum ada)' -ForegroundColor Yellow }
     }
 }
 
@@ -93,6 +91,8 @@ if ($Jaga) {
     while ($true) {
         Start-Sleep -Seconds 15
         if (-not (PortHidup $API_PORT)) { Write-Host "[$(Get-Date -Format 'HH:mm:ss')] API mati - menyalakan ulang..."; NyalakanApi }
-        if (-not (PortHidup $BOT_PORT))  { Write-Host "[$(Get-Date -Format 'HH:mm:ss')] Bot mati - menyalakan ulang...";  NyalakanBot }
+        if (-not (ProsesAda "Name='node.exe'" | Where-Object { $_.CommandLine -like '*index.js*' })) {
+            Write-Host "[$(Get-Date -Format 'HH:mm:ss')] Bot mati - menyalakan ulang..."; NyalakanBot
+        }
     }
 }

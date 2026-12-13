@@ -356,7 +356,7 @@ function wa_pesan_kas(array $db, array $j, float $sisa): string {
 }
 
 /** Antrekan info kas keluar ke wali (No WA dari Data Santri) — true bila pesan dibuat.
-    Sakelar `pengaturan.wa_keluar_otomatis` (Pengaturan → WA Bridge): mati = lewati semua
+    Sakelar `pengaturan.wa_keluar_otomatis` (Pengaturan → WhatsApp): mati = lewati semua
     pengeluaran akun khusus (entry, edit & batch). Default menyala bila belum pernah diatur. */
 function wa_antre_kas_keluar(array &$db, array $j): bool {
     if (array_key_exists('wa_keluar_otomatis', $db['pengaturan']) && !$db['pengaturan']['wa_keluar_otomatis']) { return false; }
@@ -411,7 +411,7 @@ function wa_pending_kas(array $db, string $jid): array {
 }
 
 /** JEJAK peristiwa antrean (dibuat → diambil bot → terkirim/gagal/diulang/dibatal).
-    Disimpan di $db['wa_log'] (maks 80) & ditampilkan panel Pengaturan → WA Bridge
+    Disimpan di $db['wa_log'] (maks 80) & ditampilkan panel Pengaturan → WhatsApp
     supaya penyebab "pesan antre hilang / tak terkirim" langsung terlihat tanpa
     membuka log server. Dipanggil di tiap titik perubahan status baris antre. */
 function wa_log(array &$db, string $aksi, array $it, string $ket = ''): void {
@@ -523,9 +523,8 @@ function auth_publik(string $p, string $method, ?string $act, array $body): bool
        bila file lokal sudah dipangkas, server mengambilnya lagi dari Google Drive */
     if ($p === 'aset' && $method === 'GET') { return true; }
     if ($p === 'wa') {
-        /* antre rekap & tes kirim = admin (nomor bebas tidak boleh dari luar) */
-        if ($method === 'POST' && in_array((string)($body['act'] ?? ''), ['rekap', 'tes-kirim'], true)) { return false; }
-        if ($method === 'GET' && $act === 'bridge') { return false; }                         // pakai key bridge
+        /* antre rekap, tes kirim & logout = admin (nomor bebas tidak boleh dari luar) */
+        if ($method === 'POST') { return false; }
         return true;
     }
     if ($p === 'kwitansi') {
@@ -1911,63 +1910,14 @@ function bukti_hapus(array $db, string $path): void {
 }
 
 /* =========================================================
- * LOGIN WHATSAPP BOT — state QR barcode & kode pairing (data/wa.json)
- * Dipakai bot eksternal (Baileys / whatsapp-web.js):
- *   POST p=wa {"act":"qr","qr":"..."}          -> QR baru / refresh
- *   POST p=wa {"act":"pair","no":"628.."}      -> aplikasi minta kode pairing (input nomor di Pengaturan)
- *   POST p=wa {"act":"kodepair","kode":"......"} -> bot mengirim kode resmi (requestPairingCode)
- *   POST p=wa {"act":"status","status":"login","no":"628.."}
- *   POST p=wa {"act":"logout"}                 -> reset sesi
- *   GET  p=wa                                  -> state utk ditampilkan di Pengaturan
+ * LOGIN WHATSAPP BOT — state QR & status (data/wa.json)
+ * Bot Node (folder bot/) MENULIS data/wa.json langsung (status, qr, heartbeat
+ * tiap 30 detik) — tanpa server bridge. API di bawah hanya membaca state:
+ *   GET  p=wa        -> state utk panel Pengaturan (qr disensor tanpa sesi)
+ *   POST p=wa {act:"logout"} -> tulis file perintah logout utk bot + reset state
+ *   POST p=wa {act:"rekap", santri_ids[]|santri_id, semua} -> antre pesan rekap
+ *   POST p=wa {act:"tes-kirim", no_hp} -> antre pesan percobaan
  * ========================================================= */
-/* =========================================================
- * WA BRIDGE — proxy status bridge (Node) dari server + antre rekap
- * GET  p=wa&act=bridge          → GET wa_bridge_url (header X-WA-Key) — server ke server
- * POST p=wa {act:'rekap', santri_ids[]|santri_id, semua} → antre pesan rekap tagihan
- * ========================================================= */
-
-/** GET sederhana ke bridge — cURL bila tersedia, else stream allow_url_fopen */
-function bridge_http_get(string $url, string $key): array {
-    $url = trim($url);
-    if ($url === '') { fail('URL Bridge belum diisi — isi dulu kolom URL Bridge'); }
-    if (!preg_match('#^https?://#i', $url)) { fail('URL Bridge harus diawali http:// atau https://'); }
-    $header = ['Accept: application/json'];
-    if ($key !== '') { $header[] = 'X-WA-Key: ' . $key; }
-    $t0   = microtime(true);
-    $body = ''; $http = 0; $err = '';
-    if (function_exists('curl_init')) {
-        $ch = curl_init($url);
-        curl_setopt_array($ch, [
-            CURLOPT_RETURNTRANSFER => true,
-            CURLOPT_TIMEOUT         => 15,
-            CURLOPT_CONNECTTIMEOUT  => 8,
-            CURLOPT_HTTPHEADER      => $header,
-            CURLOPT_FOLLOWLOCATION  => true,
-            CURLOPT_MAXREDIRS       => 2,
-        ]);
-        $hasil = curl_exec($ch);
-        $http  = (int)curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
-        if ($hasil === false) { $err = curl_error($ch); } else { $body = (string)$hasil; }
-        curl_close($ch);
-    } else {
-        $ctx = stream_context_create(['http' => [
-            'method'        => 'GET',
-            'header'        => implode("\r\n", $header),
-            'timeout'       => 15,
-            'ignore_errors' => true,
-        ]]);
-        $hasil = @file_get_contents($url, false, $ctx);
-        if ($hasil === false) {
-            $err = 'gagal terhubung ke bridge (URL salah / bot tidak berjalan / allow_url_fopen mati)';
-        } else {
-            $body = (string)$hasil;
-            if (isset($http_response_header[0]) && preg_match('#HTTP/\S+\s+(\d{3})#', $http_response_header[0], $m)) {
-                $http = (int)$m[1];
-            }
-        }
-    }
-    return ['http' => $http, 'body' => $body, 'error' => $err, 'rtt_ms' => (int)round((microtime(true) - $t0) * 1000)];
-}
 
 /** Sisa tagihan per santri — label + sisa (utk pesan rekap WhatsApp) */
 function sisa_tagihan(array $db, string $sid): array {
@@ -2010,24 +1960,10 @@ function rekap_pesan(array $db, array $s, array $sisa): string {
 
 if ($p === 'wa') {
     $fileWa = __DIR__ . '/data/wa.json';
-    $state  = ['status' => 'logout', 'qr' => '', 'kode' => '', 'no' => '', 'mintakode' => 0, 'diperbarui' => ''];
+    $state  = ['status' => 'logout', 'qr' => '', 'no' => '', 'antre' => false, 'info' => '', 'api_err' => '', 'kirim' => '', 'waktu' => '', 'diperbarui' => ''];
     if (is_file($fileWa)) {
         $isi = json_decode((string)@file_get_contents($fileWa), true);
         if (is_array($isi)) { $state = array_merge($state, $isi); }
-    }
-
-    /* ---------- proxy status bridge (server → bridge, bukan dari browser) ---------- */
-    if ($method === 'GET' && $act === 'bridge') {
-        $r    = bridge_http_get((string)($db['pengaturan']['wa_bridge_url'] ?? ''), (string)($db['pengaturan']['wa_bridge_key'] ?? ''));
-        $data = json_decode((string)$r['body'], true);
-        out([
-            'ok'      => $r['http'] >= 200 && $r['http'] < 300,
-            'http'    => $r['http'],
-            'rtt_ms'  => $r['rtt_ms'],
-            'error'   => $r['error'],
-            'data'    => is_array($data) ? $data : null,
-            'teks'    => substr(preg_replace('/\s+/', ' ', strip_tags((string)$r['body'])), 0, 240),
-        ]);
     }
 
     /* ---------- antre pesan rekap tagihan per santri ---------- */
@@ -2110,48 +2046,24 @@ if ($p === 'wa') {
     }
 
     if ($method === 'GET') {
-        /* QR & kode pairing hanya utk admin login — pembaca tanpa sesi (poll bot) cukup
-           melihat status/mintakode, sehingga QR tidak bisa dibajak pihak luar */
-        if (!$SESI) { $state['qr'] = ''; $state['kode'] = ''; }
+        /* QR hanya utk admin login — pembaca tanpa sesi (poll status) cukup
+           melihat status, sehingga QR tidak bisa dibajak pihak luar */
+        if (!$SESI) { $state['qr'] = ''; }
         out($state);
     }
     if ($method === 'POST') {
         $actW = (string)($body['act'] ?? '');
-        if ($actW === 'qr') {
-            $state['qr']     = (string)($body['qr'] ?? '');
-            $state['status'] = $state['qr'] !== '' ? 'menunggu_scan' : 'logout';
-            if ($state['qr'] === '') { $state['kode'] = ''; }
-        } elseif ($actW === 'pair') {
-            /* minta KODE PAIRING RESMI dari WhatsApp — diproses bot (Baileys requestPairingCode) */
-            $no = preg_replace('/[^0-9]/', '', (string)($body['no'] ?? ''));
-            if (strncmp($no, '0', 1) === 0) { $no = '62' . substr($no, 1); }
-            elseif (strncmp($no, '8', 1) === 0) { $no = '62' . $no; }
-            if (strlen($no) < 10 || strlen($no) > 15) { fail('Nomor telepon tidak valid (mis. 081234567890)'); }
-            $state['no']        = $no;
-            $state['mintakode'] = time();     // penanda permintaan — dibaca bot
-            $state['kode']      = '';
-            $state['status']    = 'meminta_kode';
-        } elseif ($actW === 'kodepair') {
-            /* kode resmi hasil requestPairingCode dari bot */
-            $kode = strtoupper(preg_replace('/[^A-Za-z0-9]/', '', (string)($body['kode'] ?? '')));
-            if (strlen($kode) < 4) { fail('Kode pairing tidak valid'); }
-            $state['kode']      = $kode;
-            $state['mintakode'] = 0;
-            $state['status']    = 'kode_aktif';
-        } elseif ($actW === 'status') {
-            $state['status'] = (string)($body['status'] ?? $state['status']);
-            if (array_key_exists('no', $body)) { $state['no'] = (string)$body['no']; }
-            if (array_key_exists('qr', $body)) { $state['qr'] = (string)$body['qr']; }
-        } elseif ($actW === 'logout') {
-            $state = ['status' => 'logout', 'qr' => '', 'kode' => '', 'no' => '', 'diperbarui' => ''];
-        } else {
-            fail('act tidak dikenal (qr | kode | status | logout)');
+        if ($actW === 'logout') {
+            /* minta bot mematikan sesi WA: tulis file perintah (dibaca bot tiap
+               beberapa detik) + reset state segera supaya panel langsung merespons */
+            @file_put_contents(__DIR__ . '/data/wa-perintah.json', json_encode(['aksi' => 'logout', 'diperbarui' => date('c')]));
+            $state = ['status' => 'logout', 'qr' => '', 'no' => '', 'antre' => false, 'info' => 'logout diminta dari panel', 'api_err' => '', 'kirim' => '', 'waktu' => date('c'), 'diperbarui' => date('c')];
+            if (@file_put_contents($fileWa, json_encode($state, JSON_PRETTY_PRINT)) === false) {
+                fail('Gagal menyimpan state WhatsApp (folder data tidak bisa ditulis)');
+            }
+            out($state);
         }
-        $state['diperbarui'] = date('c');
-        if (@file_put_contents($fileWa, json_encode($state, JSON_PRETTY_PRINT)) === false) {
-            fail('Gagal menyimpan state WhatsApp (folder data tidak bisa ditulis)');
-        }
-        out($state);
+        fail('act tidak dikenal (rekap | tes-kirim | logout)');
     }
     fail('Method tidak diizinkan', 405);
 }
@@ -2159,7 +2071,7 @@ if ($p === 'wa') {
 if ($p === 'pengaturan') {
     if ($method === 'GET') { out(pengaturan_versi($db['pengaturan'])); }
     if ($method === 'PUT') {
-        foreach (['nama_pesantren', 'alamat', 'kota', 'tahun_ajaran', 'logo_teks', 'nama_mudir', 'nama_bendahara', 'web', 'telp', 'wa_bridge_url', 'wa_bridge_key', 'portal_wali_key', 'tanggal_kepulangan'] as $k) {
+        foreach (['nama_pesantren', 'alamat', 'kota', 'tahun_ajaran', 'logo_teks', 'nama_mudir', 'nama_bendahara', 'web', 'telp', 'portal_wali_key', 'tanggal_kepulangan'] as $k) {
             if (isset($body[$k])) { $db['pengaturan'][$k] = (string)$body[$k]; }
         }
         if (isset($body['saldo_awal'])) { $db['pengaturan']['saldo_awal'] = (float)$body['saldo_awal']; }

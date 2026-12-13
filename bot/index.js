@@ -1,36 +1,28 @@
 /**
- * Bot WhatsApp Web utk aplikasi Keuangan Pondok Pesantren.
+ * Bot WhatsApp (Baileys) utk aplikasi Keuangan Pondok Pesantren — TANPA bridge HTTP.
  *
  * Cara pakai (komputer lokal / VPS):
- *   1. npm install          (di folder bot/)
- *   2. API_URL=https://domainanda/api.php node index.js
- *      atau buat bot/config.json berisi { "api_url": "https://domainanda/api.php" }
- *   3. QR muncul di menu Pengaturan aplikasi (panel Login WhatsApp) — hanya
- *      saat WA belum terhubung; scan dari HP: WhatsApp -> Perangkat
- *      tertaut -> Tautkan perangkat. (kode pairing masih bisa diminta lewat
- *      API POST p=wa {act:'pair', no}; tombolnya sudah dihapus dari UI)
+ *   1. npm install            (di folder bot/)
+ *   2. node index.js          (atau dobel-klik start.bat / run.bat)
+ *   3. QR muncul di aplikasi: Pengaturan > WhatsApp — scan dari HP
+ *      (WhatsApp > Perangkat tertaut > Tautkan perangkat).
  *
- * Shared hosting (Node.js tersedia, mis. cPanel "Setup Node.js App"):
- *   - upload folder bot/ ke hosting, jalankan `npm install` lewat terminal hosting
- *   - set environment API_URL & PORT (PORT = port yang diberi host) supaya proses
- *     dianggap aplikasi web hidup; server status merespons GET / dgn JSON status
- *   - opsional: set WA_KEY (atau status_key di config.json) — bila diisi, server
- *     status hanya menerima request dengan header X-WA-Key yang sama (panel
- *     Pengaturan aplikasi mengirimnya lewat server aplikasi)
- *   - kredensial WhatsApp ada di bot/sesi/ — jangan dibagikan; logout otomatis
- *     menghapus folder ini lalu proses memulai ulang (QR baru)
+ * Arsitektur (beda dengan versi bridge lama — tak ada server port 3210):
+ *   - Status, QR, heartbeat, info kirim -> bot MENULIS data/wa.json langsung
+ *     (file di folder data/, dibaca api.php GET p=wa -> panel).
+ *   - Perintah aplikasi -> bot (logout) -> data/wa-perintah.json, dibaca bot
+ *     tiap 3 detik.
+ *   - Antrean kirim (kwitansi/surat/rekap/info kas/tes) -> bot mengambil lewat
+ *     api.php?p=kwitansi&act=antre (token) tiap 5 detik, menandai selesai/gagal.
+ *     Bot TIDAK menulis db.json sama sekali — semua lewat api.php.
  *
- * Tugas bot:
- *   - mengirim QR / status login ke aplikasi  -> POST api.php?p=wa
- *   - mengirim kwitansi/surat tagihan dari antrean kirim -> GET/POST api.php?p=kwitansi
+ * Kredensial WhatsApp ada di bot/sesi/ — jangan dibagikan.
  */
 const makeWASocket = require('@whiskeysockets/baileys').default;
 const { useMultiFileAuthState, DisconnectReason, fetchLatestBaileysVersion, fetchLatestWaWebVersion, WAMessageStatus } = require('@whiskeysockets/baileys');
 const pino = require('pino');
 const fs = require('fs');
 const path = require('path');
-const http = require('http');
-const crypto = require('crypto');
 
 const KONFIG = (() => {
   try { return JSON.parse(fs.readFileSync(path.join(__dirname, 'config.json'), 'utf8')); }
@@ -38,6 +30,8 @@ const KONFIG = (() => {
 })();
 const API = String(process.env.API_URL || KONFIG.api_url || '').replace(/\/+$/, '');
 const SEKSI = path.join(__dirname, 'sesi');
+const FILE_WA = path.join(__dirname, '..', 'data', 'wa.json');
+const FILE_PERINTAH = path.join(__dirname, '..', 'data', 'wa-perintah.json');
 
 if (!API) {
   console.error('API belum diatur. Jalankan:  API_URL=https://domain.com/api.php node index.js');
@@ -45,29 +39,41 @@ if (!API) {
   process.exit(1);
 }
 
-/* error panggilan API terakhir + waktunya — dikirim ke panel lewat status bridge
-   supaya terlihat apakah bot bisa menghubungi api.php (penyebab umum antrian
-   tak pernah terkirim: API_URL salah / fetch bermasalah) */
-let apiError = '';
-/* status pemilik sesi ditulis ke file — proses NON-pemilik (yang hanya menjalankan
-   server status) membacanya utk ikut melaporkan api_err/antre ke panel. Tanpa ini
-   panel hanya tahu error API bila kebetulan menanyai proses pemilik. */
-function tulisStatusFile() {
-  if (!pemilikKunci) return;
+/* ---------- state WA -> data/wa.json (satu-satunya jembatan ke aplikasi) ---------- */
+const state = {
+  status: 'logout',   // logout | menunggu_scan | terputus | login
+  qr: '',             // string QR (kosong setelah login)
+  no: '',             // nomor WA terhubung
+  antre: false,       // loop antre kirim jalan?
+  info: '',           // peristiwa terakhir (konek/putus/qr)
+  api_err: '',        // error panggilan api.php terakhir
+  kirim: '',          // peristiwa kirim terakhir
+  waktu: '',          // heartbeat — panel anggap bot mati bila basi >90 dtk
+  diperbarui: '',     // perubahan status terakhir
+};
+/* tulis atomik (tmp + rename) supaya api.php tak pernah membaca JSON setengah jadi */
+function tulisWa() {
+  state.waktu = new Date().toISOString();
   try {
-    fs.writeFileSync(FILE_STATUS, JSON.stringify({
-      login: !!loginNo, no: loginNo || null, antre: jalanAntre,
-      info: infoTerakhir, api_err: apiError, kirim: infoKirim,
-      waktu: new Date().toISOString(),
-    }));
-  } catch (e) { /* file status gagal ditulis — bukan fatal */ }
+    fs.mkdirSync(path.dirname(FILE_WA), { recursive: true });
+    const tmp = FILE_WA + '.tmp';
+    fs.writeFileSync(tmp, JSON.stringify(state, null, 2));
+    fs.renameSync(tmp, FILE_WA);
+  } catch (e) { console.error('[wa] gagal menulis data/wa.json: ' + e.message); }
 }
-/* catat error API hanya bila berubah (sukses membersihkan / gagal menimpa) */
+function peristiwa(inf) {
+  state.info = inf + ' • ' + new Date().toISOString();
+  state.diperbarui = new Date().toISOString();
+  tulisWa();
+}
+let apiError = '';
 function catatApiError(msg) {
   if (apiError === msg) return;
   apiError = msg;
-  tulisStatusFile();
+  state.api_err = msg;
+  tulisWa();
 }
+
 async function api(qs, body) {
   const url = API + '?' + new URLSearchParams(qs);
   const opt = body
@@ -97,40 +103,24 @@ let token = '';
 let jalanAntre = false;
 let loginNo = '';
 /* Socket AKTIF dipakai antrean kirim — sengaja lepas dari closure setInterval.
-   Dulu mulaiAntre(sock) mengunci socket pertama (flag jalanAntre menolak panggilan
-   berikutnya), sehingga setelah reconnect antrean masih mengirim lewat socket lama
-   yang sudah mati -> "Connection Closed" padahal panel aplikasi menampilkan tersambung
-   (socket baru). kini: start() selalu menulis sockAktif, interval membaca terbaru. */
+   Interval selalu membaca terbaru, bukan socket pertama (setelah reconnect
+   socket lama sudah mati -> "Connection Closed" padahal status bilang tersambung). */
 let sockAktif = null;
 let sambung = false;      // true saat connection === 'open'
-let jalanPollKode = false;
 let timerMulai = null;    // jadwal start() ulang — dicegah menumpuk bila 'close' berulang
-/* peristiwa koneksi terakhir (login/putus+kode/qr) + waktunya — dikirim ke panel
-   lewat status bridge supaya "Cek Status Bridge" langsung menunjukkan penyebab
-   bot menyambung ulang tanpa perlu buka log hosting. Pemegang kunci juga
-   menulisnya ke file supaya proses non-pemilik bisa melaporkan hal yang sama. */
-let infoTerakhir = '';
-const capInfo = (t) => {
-  infoTerakhir = t + ' • ' + new Date().toISOString();
-  tulisStatusFile();
-};
+let infoKirim = '';
 
 /* ---------- penyimpan pesan terkirim utk RETRY WhatsApp ----------
-   Bila penerima gagal mendekripsi pesan, WhatsApp meminta kami kirim ulang
-   (retry receipt) dan Baileys memanggil getMessage(key) utk mengambil isi pesan
-   aslinya. Tanpa penyimpanan ini retry gagal -> penerima terjebak
-   "Menunggu pesan ini. Tindakan ini mungkin membutuhkan waktu beberapa saat."
-   selamanya (penyebab resmi sesuai FAQ Baileys). Disimpan di memori DAN ke
-   bot/pesan-terkirim.json (di luar sesi/ supaya ikut bertahan saat logout) —
-   memori saja tak cukup: restart proses di antara kirim & retry membuat
-   getMessage kosong selamanya. id baris antre_wa ikut dicatat utk deteksi
-   pengiriman gagal & kirim ulang otomatis. */
+   Bila penerima gagal mendekripsi pesan, WhatsApp minta kirim ulang (retry) dan
+   Baileys memanggil getMessage(key). Tanpa penyimpanan ini retry gagal ->
+   penerima terjebak "Menunggu pesan ini…" selamanya (FAQ Baileys). Disimpan di
+   memori DAN bot/pesan-terkirim.json (di luar sesi/ — bertahan saat logout). */
 const { muatPesan, tulisPesan } = require('./pesan-tersimpan');
 const FILE_PESAN = path.join(__dirname, 'pesan-terkirim.json');
 const pesanTerkirim = muatPesan(FILE_PESAN);   // id pesan WA -> { isi, kirim, itemId, waktu }
 const antrePesan   = new Map();               // id pesan WA -> id baris antre_wa (penanda sampai-ke-penerima)
-const sudahUlang   = new Set();               // kunci (id baris / id pesan) yang sudah dijadwalkan kirim ulang — anti dobel
-const timerUlang   = new Map();               // id pesan -> timer kirim ulang otomatis (dibatalkan bila DELIVERY_ACK tiba dulu)
+const sudahUlang   = new Set();               // kunci anti dobel kirim ulang
+const timerUlang   = new Map();               // id pesan -> timer kirim ulang otomatis
 const MAKS_PESAN   = 2000;
 let timerTulisPesan = null;
 if (pesanTerkirim.size) {
@@ -163,18 +153,12 @@ function simpanPesanTerkirim(key, isi, itemId, kirim) {
   jadwalTulisPesan();
 }
 
-/* key utk server status (X-WA-Key) — kosong = server status terbuka */
-const KEY = String(process.env.WA_KEY || process.env.STATUS_KEY || KONFIG.wa_key || KONFIG.status_key || '');
-
-/* ---------- KUNCI SESE — cegah 2 proses memakai sesi WhatsApp yang sama ----------
+/* ---------- KUNCI SESI — cegah 2 proses memakai sesi WhatsApp yang sama ----------
    Bila credentials (bot/sesi) tersambung dari 2 proses, WhatsApp menendang
-   koneksi bergantian: putus 408 "Stream Errored (conflict)" → sambung → putus
-   terus-menerus. Terjadi bila aplikasi Node terdaftar 2x di cPanel atau bot
-   juga dijalankan lewat terminal. Kunci file berisi PID: hanya proses PEMEGANG
-   yang membuka socket WA; proses lain hanya menjalankan server status dan
-   membaca laporan pemegang (.status-bridge.json) supaya panel tetap akurat. */
-const KUNCI_SESI     = path.join(__dirname, '.kunci-sesi');
-const FILE_STATUS    = path.join(__dirname, '.status-bridge.json');
+   koneksi bergantian (408 Stream Errored conflict) terus-menerus. Hanya proses
+   PEMEGANG yang membuka socket WA; proses lain langsung keluar (tanpa server
+   status — panel membaca data/wa.json langsung). */
+const KUNCI_SESI = path.join(__dirname, '.kunci-sesi');
 let pemilikKunci = false;
 function ambilKunciSesi() {
   try {
@@ -192,65 +176,39 @@ function ambilKunciSesi() {
       catch (eK) { hidup = (eK && eK.code === 'EPERM'); }   // EPERM = proses ada tapi bukan milik kita
     }
   } catch (e) { /* kunci rusak / kosong — dianggap mati */ }
-  if (hidup) {
-    console.log('[kunci] sesi dipegang proses lain — proses ini TIDAK membuka socket WA (hanya server status)');
-    return;
-  }
+  if (hidup) { return false; }
   try { fs.unlinkSync(KUNCI_SESI); } catch (e) {}
   try { fs.writeFileSync(KUNCI_SESI, String(process.pid)); pemilikKunci = true; }
   catch (e) { console.error('[kunci] gagal mengambil alih: ' + e.message); }
-}
-/* laporan status utk proses non-pemilik (dibaca dari file milik pemegang) */
-function bacaStatusPemilik() {
-  try {
-    const st = fs.statSync(FILE_STATUS);
-    if (Date.now() - st.mtimeMs > 90000) {
-      return { login: false, no: null, info: 'proses pemegang sesi tidak aktif — restart aplikasi', waktu: st.mtime.toISOString() };
-    }
-    const d = JSON.parse(fs.readFileSync(FILE_STATUS, 'utf8'));
-    if (d && typeof d === 'object') { d.ok = true; return d; }
-  } catch (e) { /* belum ada laporan */ }
-  return { login: false, no: null, info: 'proses pemegang sesi belum melapor', waktu: '' };
+  return true;
 }
 
-/* ---------- server status (wajib di shared hosting: host butuh proses listen port) ---------- */
-function jalankanStatusServer() {
-  /* Passenger/cPanel: port diabaikan (socket diganti Passenger) — listen() tetap
-     WAJIB dipanggil supaya Passenger menganggap app siap; tanpa itu request
-     menggantung (timeout 0 byte). Default 3210 utk pemakaian lokal. */
-  const port = Number(process.env.PORT || KONFIG.status_port || 3210);
-  const srv = http.createServer((req, res) => {
-    const kirim = (code, obj) => {
-      res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8' });
-      res.end(JSON.stringify(obj, null, 2));
-    };
-    if (KEY) {
-      const hk = String(req.headers['x-wa-key'] || '');
-      const sama = hk.length === KEY.length && crypto.timingSafeEqual(Buffer.from(hk), Buffer.from(KEY));
-      if (!sama) { console.log('[status] akses ditolak — X-WA-Key salah'); return kirim(401, { error: 'key tidak valid' }); }
-    }
-    /* proses non-pemilik kunci: laporkan status milik pemegang (baca file) */
-    if (!pemilikKunci) { return kirim(200, Object.assign({ ok: true, antre: false, api: API, node: process.version }, bacaStatusPemilik())); }
-    return kirim(200, {
-      ok: true,
-      login: !!loginNo,
-      no: loginNo || null,
-      antre: jalanAntre,
-      info: infoTerakhir,
-      api: API,
-      api_err: apiError,
-      kirim: infoKirim,
-      node: process.version,
-      waktu: new Date().toISOString(),
-    });
-  });
-  srv.on('error', (e) => console.error('[status] server status tidak bisa berjalan: ' + e.message));
-  srv.listen(port, () => console.log('[status] server status berjalan di port ' + port + (KEY ? ' (dikunci X-WA-Key)' : ' (tanpa key)')));
+/* ---------- perintah dari aplikasi (data/wa-perintah.json) ---------- */
+function bacaPerintah() {
+  try {
+    const per = JSON.parse(fs.readFileSync(FILE_PERINTAH, 'utf8'));
+    if (per && typeof per === 'object' && per.aksi) return per;
+  } catch (e) { /* belum ada / belum valid */ }
+  return null;
+}
+async function prosesPerintah() {
+  const per = bacaPerintah();
+  if (!per) return;
+  if (per.aksi === 'logout') {
+    console.log('[perintah] logout diminta aplikasi — mengeluarkan sesi WhatsApp');
+    peristiwa('logout diminta dari panel');
+    try { if (sockAktif) await sockAktif.logout(); } catch (e) { console.error('[perintah] logout: ' + e.message); }
+    try { fs.rmSync(SEKSI, { recursive: true, force: true }); } catch (e) {}
+    try { fs.unlinkSync(FILE_PERINTAH); } catch (e) {}
+    state.status = 'logout'; state.qr = ''; state.no = '';
+    state.diperbarui = new Date().toISOString();
+    tulisWa();
+    if (timerMulai) clearTimeout(timerMulai);
+    timerMulai = setTimeout(() => { timerMulai = null; startDenganUlang(); }, 1500);
+  }
 }
 
 /* ---------- kirim kwitansi dari antrean (poll tiap 5 detik) ---------- */
-/* Koneksi sedang mati saat ini — jangan tarik antrean (item jadi 'proses' lalu
-   gagal terus). Cek sambung + socket masih punya user. */
 function siapKirim() {
   return !!(sambung && sockAktif && sockAktif.user);
 }
@@ -262,20 +220,23 @@ function koneksiSementara(e) {
   return /connection (closed|lost|terminated)|socket|timeout|timed out|econn|epipe|not opened|stream end|websocket|closed|rate[- ]?overlimit|too many|too often/i.test(m);
 }
 /* Laporan "terkirim" ke server yang gagal (jaringan/API rot) — dicoba ulang tiap
-   siklus. Tanpa ini baris tetap 'proses' lalu dipulihkan server → pesan yang
-   SEBENARNYA sudah terkirim jadi dikirim ULANG (dobel) atau ditandai 'gagal'.
-   id di peta ini juga disaring saat ambil antrean supaya tak dikirim dua kali. */
+   siklus. Tanpa ini baris tetap 'proses' lalu dipulihkan server -> pesan yang
+   SUDAH terkirim jadi dikirim ULANG (dobel) atau ditandai 'gagal'. */
 const laporTertunda = new Map();           // id baris -> waktu laporan pertama gagal (ms)
 const MAKS_TUNDA_LAPOR = 10 * 60 * 1000;
-/* peristiwa kirim terakhir — dikirim ke panel lewat status bridge ("Info bot")
-   supaya terlihat kapan pesan terakhir terkirim/gagal/tunda tanpa buka log */
-let infoKirim = '';
-const catatKirim = (t) => { infoKirim = t + ' • ' + new Date().toISOString(); tulisStatusFile(); };
+
+function catatKirim(t) {
+  infoKirim = t + ' • ' + new Date().toISOString();
+  state.kirim = infoKirim;
+  state.diperbarui = new Date().toISOString();
+  tulisWa();
+}
 
 function mulaiAntre() {
   if (jalanAntre) return;
   jalanAntre = true;
-  tulisStatusFile();                     // supaya panel (lewat proses non-pemilik) ikut melihat loop antre hidup
+  state.antre = true;
+  tulisWa();                     // panel langsung melihat loop antre hidup
   setInterval(async () => {
     /* 1) kejar laporan 'terkirim' yang tertunda dulu — tak butuh socket WA */
     if (token) {
@@ -306,11 +267,11 @@ function mulaiAntre() {
       return;                                                        // server sibuk/matikan — coba lagi nanti
     }
     for (const it of (r.list || [])) {
-      /* sudah terkirim tapi laporannya belum sampai — JANGAN dikirim ulang */
+      /* sudah terkirim tapi laporan belum sampai — JANGAN dikirim ulang */
       if (laporTertunda.has(it.id)) { continue; }
       /* koneksi putus di tengah antrean -> kembalikan SEMUA sisa item ke antre
-         (bukan ditandai gagal); kalau bot tiba-tiba mati, server tetap memulihkan
-         baris 'proses' setelah 2 menit) */
+         (bukan ditandai gagal); kalau bot mati, server memulihkan baris 'proses'
+         setelah 2 menit) */
       if (!siapKirim()) {
         try { await api({ p: 'kwitansi' }, { act: 'ulang', token, id: it.id, pesan: 'Koneksi WhatsApp terputus — diantre ulang' }); }
         catch (e2) { console.error('[lapor] gagal kembalikan ' + it.id + ' ke antre: ' + e2.message + ' — baris tetap proses, dipulihkan server'); }
@@ -331,9 +292,7 @@ function mulaiAntre() {
         }
         const res = await sockAktif.sendMessage(jid, pesan);
         /* simpan isi pesan SEBELUM menandai selesai — dipakai getMessage() saat
-           WhatsApp minta retry; id baris antre dicatat utk deteksi gagal ack.
-           Payload kirim (jid/teks/URL gambar) ikut disimpan utk kirim ulang
-           otomatis saat ack ERROR — buffer gambar tidak ikut (hemat berkas). */
+           WhatsApp minta retry; id baris antre dicatat utk deteksi gagal ack. */
         simpanPesanTerkirim(res && res.key, res && res.message, it.id, { jid, teks, gambarUrl: gambarUrl || null });
       } catch (e) {
         const coba = Number(it.percobaan) || 0;
@@ -353,8 +312,7 @@ function mulaiAntre() {
         continue;
       }
       /* kirim SUKSES — laporan dipisah dari blok kirim: bila POST selesai gagal,
-         pesan SEBENARNYA sudah terkirim → jangan ditandai gagal/diulang (dulu ikut
-         masuk catch → baris 'proses' dipulihkan server → dikirim dobel / 'gagal'). */
+         pesan SEBENARNYA sudah terkirim → jangan ditandai gagal/diulang. */
       try { await api({ p: 'kwitansi' }, { act: 'selesai', token, id: it.id }); }
       catch (e) {
         laporTertunda.set(it.id, Date.now());
@@ -367,12 +325,10 @@ function mulaiAntre() {
 }
 
 /* ---------- kirim ulang otomatis saat WhatsApp menandai pesan gagal ----------
-   Ack ERROR berarti penerima tidak bisa menampilkan pesan (gagal dekripsi).
-   Retry Baileys (getMessage) biasanya memperbaikinya dalam hitungan detik —
-   karenanya pengulangan ditunda 15 dtk dan dibatalkan begitu DELIVERY_ACK tiba.
-   Bila retry tak pernah datang (mis. penyimpanan memori hilang karena restart),
-   pesan dikirim ulang sebagai pesan BARU supaya penerima tetap mendapat isinya.
-   Tautan URL gambar diambil ulang dari API (payload asli tak menyimpan buffer). */
+   Ack ERROR = penerima tak bisa menampilkan pesan (gagal dekripsi). Retry
+   Baileys (getMessage) biasanya memperbaikinya dalam hitungan detik — pengulangan
+   ditunda 15 dtk dan dibatalkan begitu DELIVERY_ACK tiba. Bila retry tak pernah
+   datang, pesan dikirim ulang sebagai pesan BARU supaya penerima tetap mendapatnya. */
 async function kirimUlangOtomatis(idLama, rec, itemId) {
   const kirim = rec && rec.kirim;
   if (!kirim || !kirim.jid) return;
@@ -384,7 +340,7 @@ async function kirimUlangOtomatis(idLama, rec, itemId) {
         const buf = Buffer.from(await g.arrayBuffer());
         if (buf.length > 100) payload = { image: buf, caption: String(kirim.teks || '') };
       }
-    } catch (e) { /* gagal ambil gambar — kirim teksnya saja, sama dgn perilaku kirim awal */ }
+    } catch (e) { /* gagal ambil gambar — kirim teksnya saja */ }
   }
   for (let coba = 1; coba <= 3; coba++) {
     if (!siapKirim()) {
@@ -413,42 +369,19 @@ async function kirimUlangOtomatis(idLama, rec, itemId) {
   }
 }
 
-/* ---------- pairing code: aplikasi minta nomor -> bot minta kode resmi ke WhatsApp ---------- */
-let lastMintakode = 0;
-let tungguUlang = 0;
-function mulaiPollKode() {
-  if (jalanPollKode) return;                  // jangan tumpuk interval tiap reconnect
-  jalanPollKode = true;
-  setInterval(async () => {
-    const sock = sockAktif;
-    if (!sock) return;
-    if (sock.user) return;                    // sudah login — tak perlu kode
-    if (Date.now() < tungguUlang) return;     // jeda anti-spam setelah gagal
-    let st;
-    try { st = await api({ p: 'wa' }); }
-    catch (e) { return; }
-    const mk = Number(st.mintakode || 0);
-    if (mk > 0 && mk !== lastMintakode && st.no) {
-      try {
-        console.log('[pair] minta kode pairing untuk ' + st.no + ' …');
-        const kode = await sock.requestPairingCode(String(st.no));
-        lastMintakode = mk;
-        await api({ p: 'wa' }, { act: 'kodepair', kode });
-        console.log('[pair] kode pairing: ' + kode + ' (masukkan di HP: WhatsApp > Perangkat tertaut > Tautkan dengan nomor telepon)');
-      } catch (e) {
-        console.error('[pair] gagal: ' + e.message);
-        tungguUlang = Date.now() + 15000;                   // coba lagi 15 detik kemudian
-      }
-    }
-  }, 2500);
-}
-
 /* ---------- koneksi WhatsApp ---------- */
 async function start() {
   if (!pemilikKunci) return;        /* proses lain memegang sesi — jangan buka socket WA (conflict) */
-  capInfo('menghubungkan');
-  const { state, saveCreds } = await useMultiFileAuthState(SEKSI);
-  /* Versi WhatsApp Web harus terbaru - server WA menolak klien lama dgn 405
+  const adaSesi = fs.existsSync(path.join(SEKSI, 'creds.json'));
+  /* status awal SEBELUM koneksi: panel jangan percaya state lama — langsung
+     segar (terputus = sedang menyambung; menunggu_scan = butuh QR) */
+  state.status = adaSesi ? 'terputus' : 'menunggu_scan';
+  state.qr = ''; state.no = '';
+  state.diperbarui = new Date().toISOString();
+  peristiwa(adaSesi ? 'menyambungkan ulang…' : 'menunggu QR…');
+
+  const { state: authState, saveCreds } = await useMultiFileAuthState(SEKSI);
+  /* Versi WhatsApp Web harus terbaru — server WA menolak klien lama dgn 405
      (client_too_old). fetchLatestWaWebVersion membaca client_revision dari
      web.whatsapp.com (selalu terbaru); fetchLatestBaileysVersion hanya se-tua
      commit repo Baileys. Keduanya tak pernah throw - cek isLatest. */
@@ -467,33 +400,27 @@ async function start() {
   console.log('[versi] WhatsApp Web ' + version.join('.'));
 
   const sock = makeWASocket({
-    auth: state,
+    auth: authState,
     version,
     logger: pino({ level: 'silent' }),
     printQRInTerminal: false,
     browser: ['Keuangan Pondok', 'Chrome', '1.0.0'],
-    /* WA meminta ulang isi pesan bila penerima gagal mendekrpsi — tanpa ini
-       pesan permanen "Menunggu pesan ini…" di penerima (dokumentasi Baileys).
-       Ambil dari record (isi) — tersimpan di memori & bot/pesan-terkirim.json,
-       jadi retry tetap terjawab walau proses pernah restart. */
+    /* WA meminta ulang isi pesan bila penerima gagal mendekripsi — tanpa ini
+       pesan permanen "Menunggu pesan ini…" di penerima (dokumentasi Baileys). */
     getMessage: async (key) => (key && key.id ? ((pesanTerkirim.get(key.id) || {}).isi || undefined) : undefined)
   });
 
-  /* socket terbaru yang dipakai antrean kirim & poll kode pairing */
   sockAktif = sock;
   sambung = false;
 
   sock.ev.on('creds.update', saveCreds);
-  mulaiPollKode();
 
   /* status pengiriman dari WhatsApp:
      - DELIVERY_ACK/READ/PLAYED -> pesan sampai: hapus penanda & batalkan
        jadwal kirim ulang (mencegah duplikat bila retry Baileys sudah berhasil);
-     - ERROR -> penerima tidak bisa menampilkan pesan. Beri jeda 15 dtk supaya
-       retry Baileys (getMessage) sempat menjawab lebih dulu; kalau tak ada
-       DELIVERY_ACK sampai jeda habis, kirim ulang sebagai pesan baru. Bila tak
-       ada payload (entri lama / sudah pernah diulang) — perilaku lama: tandai
-       baris antrean 'gagal' setelah 1,2 dtk (baris sudah sempat 'terkirim'). */
+     - ERROR -> penerima tak bisa menampilkan pesan. Jeda 15 dtk supaya retry
+       Baileys sempat menjawab; kalau tak ada DELIVERY_ACK, kirim ulang sebagai
+       pesan baru. Bila tak ada payload — tandai baris 'gagal'. */
   sock.ev.on('messages.update', (updates) => {
     if (sock !== sockAktif) return;
     for (const u of (updates || [])) {
@@ -511,7 +438,7 @@ async function start() {
       const itemId = antrePesan.get(k.id) || (rec && rec.itemId) || 0;
       antrePesan.delete(k.id);
       const kunci = itemId ? String(itemId) : ('msg:' + k.id);
-      if (sudahUlang.has(kunci)) continue;                 // sudah/sedang dikirim ulang — jangan tandai gagal lagi
+      if (sudahUlang.has(kunci)) continue;                 // sudah/sedang dikirim ulang
       if (rec && rec.kirim && rec.kirim.jid) {
         sudahUlang.add(kunci);
         while (sudahUlang.size > 1000) sudahUlang.delete(sudahUlang.values().next().value);
@@ -533,9 +460,8 @@ async function start() {
   });
 
   /* Permintaan retry MEDIA dari penerima (unduhan gambar gagal — URL mati /
-     mediaKey kedaluwarsa). Baileys 6.7.24 tak punya API respons re-upload,
-     jadi satu-satunya perbaikan praktis: kirim ulang gambar sbg pesan baru
-     (ambil ulang dari URL lewat API). Sekali per pesan (sudahUlang). */
+     mediaKey kedaluwarsa). Baileys 6.7.24 tak punya API respons re-upload —
+     praktis: kirim ulang gambar sbg pesan baru (ambil ulang dari URL lewat API). */
   sock.ev.on('messages.media-update', (updates) => {
     if (sock !== sockAktif) return;
     for (const u of (updates || [])) {
@@ -560,20 +486,22 @@ async function start() {
     if (sock !== sockAktif) return;
 
     if (qr) {
-      console.log('[qr] QR baru diterima — dikirim ke aplikasi (buka menu Pengaturan)');
-      capInfo('QR baru');
-      try { await api({ p: 'wa' }, { act: 'qr', qr }); }
-      catch (e) { console.error('[qr] gagal kirim ke aplikasi: ' + e.message); }
+      console.log('[qr] QR baru — ditulis ke data/wa.json (buka Pengaturan > WhatsApp)');
+      state.status = 'menunggu_scan';
+      state.qr = qr;
+      state.no = '';
+      peristiwa('QR baru');
     }
 
     if (connection === 'open') {
       const no = (sock.user && sock.user.id) || '';
       loginNo = no;
       sambung = true;
-      capInfo('login ' + no);
+      state.status = 'login';
+      state.qr = '';
+      state.no = no;
+      peristiwa('login ' + no);
       console.log('[open] Tersambung sebagai ' + (sock.user && sock.user.name ? sock.user.name : no));
-      try { await api({ p: 'wa' }, { act: 'status', status: 'login', no }); }
-      catch (e) { console.error('[open] gagal lapor login ke aplikasi: ' + e.message); }
       if (!token) {
         try { token = (await api({ p: 'kwitansi', limit: '1' })).token || ''; } catch (e) {}
       }
@@ -587,31 +515,27 @@ async function start() {
       loginNo = '';
       sambung = false;
       const pesanErr = (lastDisconnect && lastDisconnect.error && lastDisconnect.error.message) ? String(lastDisconnect.error.message).slice(0, 80) : '';
-      capInfo('putus ' + code + (pesanErr ? ' (' + pesanErr + ')' : ''));
       console.log('[close] Terputus (' + code + ')' + (keluar ? ' — sudah keluar' : ' — menyambung ulang…') + (pesanErr ? ' — ' + pesanErr : ''));
-      try { await api({ p: 'wa' }, keluar ? { act: 'logout' } : { act: 'status', status: 'terputus' }); } catch (e) {}
-      if (!keluar) {
-        /* satu jadwal start() ulang — 'close' bisa berulang, jangan menumpuk */
-        if (timerMulai) clearTimeout(timerMulai);
-        timerMulai = setTimeout(() => { timerMulai = null; startDenganUlang(); }, 3000);
-      }
-      else {
-        /* logout: hapus kredensial lalu mulai ulang — QR baru muncul tanpa perlu
-           restart manual (penting di shared hosting yang tak punya akses terminal) */
-        console.log('Sesi keluar — menghapus bot/sesi lalu memulai ulang untuk QR baru…');
+      if (keluar) {
+        state.status = 'logout'; state.qr = ''; state.no = '';
+        peristiwa('sesi keluar');
         try { fs.rmSync(SEKSI, { recursive: true, force: true }); } catch (e) {}
         if (timerMulai) clearTimeout(timerMulai);
         timerMulai = setTimeout(() => { timerMulai = null; startDenganUlang(); }, 1500);
+      } else {
+        state.status = 'terputus';
+        peristiwa('putus ' + code + (pesanErr ? ' (' + pesanErr + ')' : ''));
+        /* satu jadwal start() ulang — 'close' bisa berulang, jangan menumpuk */
+        if (timerMulai) clearTimeout(timerMulai);
+        timerMulai = setTimeout(() => { timerMulai = null; startDenganUlang(); }, 3000);
       }
     }
   });
 }
 
 /* ---------- jaga berkas pesan ikut tertulis walau proses berhenti ----------
-   'exit' mencakup process.exit(); sinyal default (SIGTERM/SIGKILL hosting)
-   TIDAK memicu 'exit', jadi SIGINT/SIGTERM diterjemahkan ke exit dulu.
-   uncaughtException: simpan lalu keluar (hosting memulihkan proses);
-   unhandledRejection: cukup dicatat — jangan membunuh bot karena satu promise. */
+   'exit' mencakup process.exit(); SIGTERM/SIGKILL default TIDAK memicu 'exit',
+   jadi SIGINT/SIGTERM diterjemahkan ke exit dulu. */
 process.on('exit', tulisPesanSekarang);
 process.on('exit', () => { if (pemilikKunci) { try { fs.unlinkSync(KUNCI_SESI); } catch (e) {} } });
 process.on('SIGINT', () => process.exit(0));
@@ -619,16 +543,33 @@ process.on('SIGTERM', () => process.exit(0));
 process.on('uncaughtException', (e) => { console.error('[fatal] ' + ((e && e.stack) || e)); process.exit(1); });
 process.on('unhandledRejection', (e) => { console.error('[reject] ' + ((e && e.stack) || e)); });
 
-/* start() gagal TIDAK menghentikan proses (dulu process.exit → Passenger
-   restart → loop tanpa keterangan). Catat di status + coba lagi 10 dtk. */
+/* start() gagal TIDAK menghentikan proses — catat + coba lagi 10 dtk. */
 function startDenganUlang() {
   start().catch((e) => {
     console.error(e);
-    capInfo('gagal start: ' + String((e && e.message) || e).slice(0, 120));
+    peristiwa('gagal start: ' + String((e && e.message) || e).slice(0, 120));
     if (timerMulai) clearTimeout(timerMulai);
     timerMulai = setTimeout(() => { timerMulai = null; startDenganUlang(); }, 10000);
   });
 }
-ambilKunciSesi();
-jalankanStatusServer();
+
+/* ---------- boot ---------- */
+if (!ambilKunciSesi()) {
+  console.log('[kunci] sesi dipegang proses lain — proses ini keluar (2 proses dgn sesi sama = WA putus conflict)');
+  process.exit(0);
+}
+/* logout tertunda saat bot mati — eksekusi dulu sebelum koneksi baru */
+(() => {
+  const per = bacaPerintah();
+  if (per && per.aksi === 'logout') {
+    try { fs.rmSync(SEKSI, { recursive: true, force: true }); } catch (e) {}
+    try { fs.unlinkSync(FILE_PERINTAH); } catch (e) {}
+    console.log('[perintah] logout tertunda aplikasi dieksekusi — sesi dihapus');
+  }
+})();
+/* heartbeat panel (30 dtk) + pembaca perintah aplikasi (3 dtk) */
+setInterval(() => { state.antre = jalanAntre; tulisWa(); }, 30000);
+setInterval(() => { prosesPerintah().catch((e) => console.error('[perintah] ' + e.message)); }, 3000);
+state.diperbarui = new Date().toISOString();
+tulisWa();
 startDenganUlang();

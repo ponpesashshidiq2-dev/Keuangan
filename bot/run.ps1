@@ -1,7 +1,8 @@
 # Menyalakan Bot WA di LATAR BELAKANG + PEMANTAU auto-restart - dipanggil lewat run.bat
 # Log: bot\log\bot.log + bot\log\bot-err.log
-# Bot mati (crash/port mati) -> dinyalakan ulang otomatis tiap 15 detik selama jendela ini terbuka.
+# Bot mati -> dinyalakan ulang OTOMATIS tiap 15 detik selama jendela ini terbuka.
 # Hentikan: berhenti.bat (folder aplikasi) - mematikan pemantau ini + bot, atau tutup jendela run.bat.
+# Status/QR dibaca dari data/wa.json (ditulis bot langsung - tanpa server bridge/port).
 # $PSScriptRoot kosong bila script dipanggil tanpa file (mis. uji via scriptblock) - pakai lokasi sekarang
 $root = if ($PSScriptRoot) { $PSScriptRoot }
         elseif ($MyInvocation.MyCommand.Path) { Split-Path -Parent $MyInvocation.MyCommand.Path }
@@ -9,20 +10,15 @@ $root = if ($PSScriptRoot) { $PSScriptRoot }
 $log  = Join-Path $root 'log'
 New-Item -ItemType Directory -Force -Path $log | Out-Null
 
-$PORT = 3210
-
-function PortHidup([int]$p) {
-    $null -ne (Get-NetTCPConnection -State Listen -LocalPort $p -ErrorAction SilentlyContinue | Select-Object -First 1)
-}
 function ProsesBot {
     Get-CimInstance Win32_Process -Filter "Name='node.exe'" -ErrorAction SilentlyContinue |
         Where-Object { $_.CommandLine -like '*index.js*' } | Select-Object -First 1
 }
-function BotHidup { (PortHidup $PORT) -or [bool](ProsesBot) }
+function BotHidup { [bool](ProsesBot) }
 
 function NyalakanBot {
     if (BotHidup) {
-        Write-Host "[bot] sudah hidup di 127.0.0.1:$PORT - tidak dinyalakan dobel (2 proses dgn sesi sama = WA putus conflict)" -ForegroundColor Yellow
+        Write-Host '[bot] sudah hidup - tidak dinyalakan dobel (2 proses dgn sesi sama = WA putus conflict)' -ForegroundColor Yellow
         return
     }
     if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
@@ -45,22 +41,21 @@ function NyalakanBot {
         Start-Process -FilePath 'node' -ArgumentList 'index.js' -WorkingDirectory $root -WindowStyle Hidden
     }
     Start-Sleep -Seconds 3
-    if (PortHidup $PORT) { Write-Host "[bot] HIDUP - bridge 127.0.0.1:$PORT (log: log\bot.log)" -ForegroundColor Green }
+    if (BotHidup) { Write-Host '[bot] HIDUP (log: log\bot.log) - status/QR: aplikasi > Pengaturan > WhatsApp' -ForegroundColor Green }
     else { Write-Host '[bot] GAGAL - cek log\bot-err.log' -ForegroundColor Red }
 }
 
 NyalakanBot
 
-# status WA: sudah login atau perlu scan QR
+# status WA: sudah login atau perlu scan QR (dibaca dari data/wa.json)
 try {
-    $cfg = Get-Content (Join-Path $root 'config.json') -Raw | ConvertFrom-Json
-    $h = @{}
-    if ($cfg.wa_key) { $h['X-WA-Key'] = $cfg.wa_key }
-    $b = Invoke-RestMethod "http://127.0.0.1:$PORT/" -Headers $h -TimeoutSec 5
-    if ($b.login) { Write-Host "Bridge: WA terhubung $($b.no)" -ForegroundColor Green }
-    else { Write-Host 'Bridge: hidup tapi WA belum terhubung - buka Pengaturan > Koneksi WA Bridge, scan QR' -ForegroundColor Yellow }
+    $waFile = Join-Path (Split-Path -Parent $root) 'data\wa.json'
+    $wa = Get-Content $waFile -Raw -ErrorAction Stop | ConvertFrom-Json
+    if ($wa.status -eq 'login') { Write-Host "WA: terhubung $($wa.no)" -ForegroundColor Green }
+    elseif ($wa.status -eq 'menunggu_scan') { Write-Host 'WA: menunggu scan QR - buka aplikasi > Pengaturan > WhatsApp' -ForegroundColor Yellow }
+    else { Write-Host "WA: $($wa.status) - buka aplikasi > Pengaturan > WhatsApp" -ForegroundColor Yellow }
 } catch {
-    Write-Host 'Bridge port terbuka tapi belum merespons - tunggu 1 detik lalu buka panel WA Bridge' -ForegroundColor Yellow
+    Write-Host 'WA: menunggu data bot (data/wa.json belum ada) - buka aplikasi > Pengaturan > WhatsApp' -ForegroundColor Yellow
 }
 
 # PEMANTAU: nyalakan ulang otomatis bila bot mati

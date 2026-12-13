@@ -1,6 +1,5 @@
-# Mematikan server API (php :8099) + Bot WA (node :3210) - lewat berhenti.bat
+# Mematikan server API (php :8099) + Bot WA (node) - lewat berhenti.bat
 $API_PORT = 8099
-$BOT_PORT = 3210
 $mati = 0
 
 # PEMANTAU auto-restart dimatikan PERTAMA kali - kalau tidak, bot yang barusan
@@ -30,14 +29,12 @@ Get-CimInstance Win32_Process -Filter "Name='php.exe'" -ErrorAction SilentlyCont
         Write-Host "[api] proses php (pid $($_.ProcessId)) dimatikan"; $mati++
     }
 
-# pemilik port API & bot (proses lain yang masih menempel)
-foreach ($port in $API_PORT, $BOT_PORT) {
-    Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction SilentlyContinue | ForEach-Object {
-        $p = Get-Process -Id $_.OwningProcess -ErrorAction SilentlyContinue
-        if ($p -and $p.ProcessName -match 'php|node') {
-            Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
-            Write-Host "[$port] proses $($p.ProcessName) (pid $($p.Id)) dimatikan"; $mati++
-        }
+# pemilik port API (proses lain yang masih menempel)
+Get-NetTCPConnection -State Listen -LocalPort $API_PORT -ErrorAction SilentlyContinue | ForEach-Object {
+    $p = Get-Process -Id $_.OwningProcess -ErrorAction SilentlyContinue
+    if ($p -and $p.ProcessName -match 'php') {
+        Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+        Write-Host "[$API_PORT] proses $($p.ProcessName) (pid $($p.Id)) dimatikan"; $mati++
     }
 }
 
