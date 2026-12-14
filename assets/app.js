@@ -158,7 +158,7 @@ function normWa(hp) {
   return n;
 }
 
-let STATE = { page: 'dashboard', laporan: {}, iuran: {}, santri: { grup: 'umum' }, jurnal: {}, rekap: {}, mutasi: {}, kwitansi: {}, saldoAkun: {}, suratTagihan: {}, kreditur: {}, kaskusKeluar: {}, rekapSaldo: {}, kepulangan: {} };
+let STATE = { page: 'dashboard', sub: '', subEntry: '', laporan: {}, iuran: {}, santri: { grup: 'umum' }, jurnal: {}, rekap: {}, mutasi: {}, kwitansi: {}, saldoAkun: {}, suratTagihan: {}, kreditur: {}, kaskusKeluar: {}, rekapSaldo: {}, kepulangan: {} };
 /* status tombol Sembunyikan/Tampilkan per bagian — bertahan walau halaman dirender ulang */
 const SEC_SALDO_AKUN = { rincian: false, rekonsiliasi: false };
 
@@ -364,6 +364,42 @@ $$('.nav-grup').forEach(b => {
 });
 navGrupMuat();
 
+/* ---------------- Anak submenu halaman (level 2 di sidebar) ----------------
+   Item anak (#/gaji/bayar dst.) hanya tampil saat halaman induknya aktif —
+   klik = buka halaman induk + tampilan itu (hash membawa bagian, dibaca tiap
+   halaman dari STATE.sub; hash polos = tampilan default sesuai DEFAULT_SUB). */
+const DEFAULT_SUB = {
+  gaji: 'rekap', santri: 'umum', kepulangan: 'semua',
+  'mutasi-us': 'mutasi', 'mutasi-tab': 'mutasi', 'mutasi-lain': 'mutasi',
+  'rekap-saldo': 'us', jurnal: 'masuk', 'entry-jurnal': 'masuk',
+  pengaturan: 'profil',
+};
+function navSub2Terapkan(page, sub) {
+  const aktif = sub || DEFAULT_SUB[page] || '';
+  $$('.nav-sub2').forEach(d => {
+    const induk = document.querySelector('.nav-item[data-page="' + d.dataset.induk + '"]');
+    d.hidden = !(induk && induk.style.display !== 'none' && d.dataset.induk === page);
+  });
+  $$('.nav-sub-item').forEach(a => {
+    a.classList.toggle('aktif', a.dataset.page === page && a.dataset.sub === aktif);
+  });
+}
+/* item Cetak Laporan: klik = LANGSUNG cetak jenis itu — bila halaman & jenisnya
+   sudah sama, jalankan tombol Cetak kartunya; selain itu pindah rute (navigate
+   mengauto-cetak lewat STATE.subEntry sekali jalan) */
+$$('.nav-sub2[data-induk="laporan-cetak"] .nav-sub-item').forEach(a => {
+  a.addEventListener('click', (e) => {
+    e.preventDefault();
+    const id = a.dataset.sub;
+    if (STATE.page === 'laporan-cetak' && (STATE.sub || '') === id) {
+      const b = document.querySelector('[data-lc="' + id + '"]');
+      if (b) b.click();
+    } else {
+      location.hash = '#/laporan-cetak/' + id;
+    }
+  });
+});
+
 /** Sembunyikan semua menu di luar hak akses UPJ & ganti nama menu (dipanggil setiap ganti tampilan) */
 function terapkanMenuPeran() {
   const upj = peranUpj();
@@ -386,6 +422,12 @@ function terapkanMenuPeran() {
     const btn = document.querySelector('.nav-grup[data-grup="' + sub.dataset.grup + '"]');
     if (btn) btn.style.display = ada ? '' : 'none';
   });
+  /* anak submenu: aturan peran per item — anak induk non-UPJ ikut tersembunyi
+     otomatis lewat pemeriksaan induk di navSub2Terapkan */
+  $$('.nav-sub-item').forEach(a => {
+    a.style.display = (upj && a.dataset.upjHide === '1') ? 'none' : '';
+  });
+  navSub2Terapkan(STATE.page, STATE.sub);
   const btn = $('#btnTambahCepat');
   if (btn) btn.style.display = upj ? 'none' : '';
   const lbl = $('#sidebarSaldoLabel');
@@ -437,7 +479,9 @@ async function masukAplikasi() {
   if (peranUpj()) {
     /* dashboard UPJ (bukan dashboard admin) — saldo sidebar diisi oleh pageUpjDashboard */
     $('#sidebarSaldo').textContent = '—';
-    if (!HALAMAN_UPJ.includes((location.hash.replace('#/', '').split('?')[0]) || '')) location.hash = '#/dashboard';
+    /* hash boleh ber-akhiran /bagian (mis. #/mutasi-us/rekap) — cek rutenya saja */
+    const ruteUpj = ((location.hash.replace('#/', '').split('?')[0]) || '').split('/')[0];
+    if (!HALAMAN_UPJ.includes(ruteUpj)) location.hash = '#/dashboard';
     else navigate();
     return;
   }
@@ -495,7 +539,7 @@ $('#waliTahun').onchange = (e) => {
   toast('Menampilkan informasi keuangan tahun ' + WALI_STATE.tahun);
   navigate();
 };
-$('#sandiBannerBtn').onclick = () => { location.hash = '#/pengaturan'; setTimeout(() => { const f = $('#a-sandi-baru'); if (f) f.focus(); }, 400); };
+$('#sandiBannerBtn').onclick = () => { location.hash = '#/pengaturan/login'; setTimeout(() => { const f = $('#a-sandi-baru'); if (f) f.focus(); }, 400); };
 $('#sandiBannerX').onclick = () => { $('#sandiBanner').hidden = true; };
 
 /* ---------------- Router ---------------- */
@@ -523,6 +567,8 @@ const TITLES = {
   'rekap-saldo': ['Rekap Saldo', 'Masuk, keluar & saldo ketiga akun kas khusus + rekap saldo per santri']
 };
 
+/* hash terakhir yang berhasil dinavigasi — dipakai guard Gaji saat batal konfirmasi */
+let NAV_HASH = '';
 function navigate() {
   if (window.__waPoll) { clearInterval(window.__waPoll); window.__waPoll = null; }
   if (window.__setNav) { window.removeEventListener('scroll', window.__setNav); window.__setNav = null; }
@@ -530,27 +576,39 @@ function navigate() {
   /* portal wali punya rute sendiri (#/wali, #/wali/tagihan, #/wali/mutasi, #/wali/riwayat, #/wali/akun) */
   if (SESI && SESI.peran === 'wali') { waliNavigate(hash); return; }
   if (!SESI) { setAuthView(); return; }
-  let page = ROUTES[hash] ? hash : 'dashboard';
+  /* rute admin bisa ber-akhiran /bagian (mis. #/gaji/bayar) — bagian = tampilan dalam halaman
+     (tab/grup/status) yang dibaca halaman tujuan dari STATE.sub */
+  const garis = hash.indexOf('/');
+  const rute = garis >= 0 ? hash.slice(0, garis) : hash;
+  let bagian = garis >= 0 ? hash.slice(garis + 1) : '';
+  let page = ROUTES[rute] ? rute : 'dashboard';
   /* Rekap Saldo hanya untuk UPJ — sesi lain dipaksa ke Dashboard */
   if (page === 'rekap-saldo' && !peranUpj()) {
     page = 'dashboard';
-    if (hash !== page) { history.replaceState(null, '', location.pathname + '#/' + page); }
+    if (rute !== page) { history.replaceState(null, '', location.pathname + '#/' + page); }
+    bagian = '';
   }
   /* UPJ — hanya 6 halamannya; rute lain dipaksa kembali ke Dashboard UPJ */
   if (peranUpj() && !HALAMAN_UPJ.includes(page)) {
     page = 'dashboard';
-    if (hash !== page) { history.replaceState(null, '', location.pathname + '#/' + page); }
+    if (rute !== page) { history.replaceState(null, '', location.pathname + '#/' + page); }
+    bagian = '';
   }
   if (STATE.page && STATE.page !== page) STATE.prevPage = STATE.page;
-  /* kanvas Gaji belum disimpan — pindah halaman (sidebar/rute) harus konfirmasi dulu */
-  if (STATE.page === 'gaji' && page !== 'gaji' && typeof GJ_KOTOR !== 'undefined' && GJ_KOTOR) {
-    if (!confirm('Perubahan kanvas belum disimpan — tinggalkan halaman dan buang perubahan?')) {
-      history.replaceState(null, '', location.pathname + '#/' + STATE.page);
+  /* kanvas Gaji belum disimpan — pindah halaman ATAU ganti tab Gaji harus konfirmasi dulu;
+     batal = kembalikan hash tanpa render supaya kanvas yang sedang diedit tidak ikut terbuang */
+  if (STATE.page === 'gaji' && typeof GJ_KOTOR !== 'undefined' && GJ_KOTOR &&
+      (page !== 'gaji' || bagian !== STATE.sub)) {
+    if (!confirm('Perubahan kanvas belum disimpan — pindah dan buang perubahan?')) {
+      history.replaceState(null, '', location.pathname + (NAV_HASH || '#/gaji'));
       return;
     }
   }
   STATE.page = page;
+  STATE.sub = bagian;
+  STATE.subEntry = bagian;   /* efek samping sekali jalan (scroll ke bagian / auto-cetak) — dikonsumsi halaman tujuan */
   $$('.nav-item').forEach(a => a.classList.toggle('active', a.dataset.page === page));
+  navSub2Terapkan(page, bagian);
   /* grup submenu berisi menu aktif dibuka otomatis — menu selalu terlihat walau
      submenu bawaannya tertutup (pilihan buka/tutup manual tetap diingat) */
   const navAktif = document.querySelector('.nav-item.active');
@@ -560,6 +618,7 @@ function navigate() {
   $('#pageTitle').textContent = judul[0];
   $('#pageSub').textContent = judul[1];
   $('#sidebar').classList.remove('open');
+  NAV_HASH = location.hash || '#/dashboard';
   ROUTES[page]();
   window.scrollTo(0, 0);
 }
@@ -575,8 +634,9 @@ function bukaGenerate() {
 $('#btnMenu').onclick = () => $('#sidebar').classList.toggle('open');
 $('#btnTambahCepat').onclick = () => {
   STATE.jurnal.arah = 'masuk';
-  if ((location.hash.split('?')[0] || '') === '#/entry-jurnal') pageJurnal();
-  else location.hash = '#/entry-jurnal';
+  const h = '#/entry-jurnal/masuk';
+  if ((location.hash.split('?')[0] || '') === h) pageJurnal();
+  else location.hash = h;
 };
 
 /* ---------------- Petunjuk & penjelasan — tombol 👁️ di topbar ----------------
@@ -757,6 +817,7 @@ async function pageDashboard() {
     API.get('/api/saldo-akun').catch(() => null),
     API.get('/api/saldo-akun?' + new URLSearchParams({ dari: bln + '-01', sampai: akhirBln })).catch(() => null),
   ]);
+  if (STATE.page !== 'dashboard') return;   /* halaman sudah berubah */
   const n = (v) => Number(v) || 0;
   const saldoKas  = sa ? n(sa.total_saldo_akhir) : n(d.saldo);
   const totMasuk  = sa ? n(sa.total_masuk) : n(d.total_masuk);
@@ -1415,8 +1476,12 @@ async function jurnalRefs() {
 
 async function pageJurnal() {
   const f = Object.assign({ dari: '', sampai: '', q: '', jenis_transaksi: 'semua', tanggal: '', arah: 'masuk', entryOnly: false }, STATE.jurnal);
-  f.arah = f.arah === 'keluar' ? 'keluar' : 'masuk';
   f.entryOnly = !!f.entryOnly;
+  /* arah mengikuti bagian hash (#/jurnal/masuk|keluar) — hash polos = Kas Masuk;
+     ganti arah me-reset form edit (pengganti handler sakelar lama) */
+  const subArah = (STATE.sub === 'keluar' || STATE.sub === 'masuk') ? STATE.sub : 'masuk';
+  if (subArah !== f.arah) { JEDIT = null; JCUR = null; }
+  f.arah = subArah;
   STATE.jurnal = f;
   const masuk = f.arah === 'masuk';
   const hanyaEntry = f.entryOnly;   /* menu Entry Jurnal: form + stat saja, tanpa filter & riwayat */
@@ -1442,6 +1507,7 @@ async function pageJurnal() {
     masuk ? API.get('/api/laporan?dari=' + thn + '-01-01&sampai=' + thn + '-12-31').catch(() => null) : Promise.resolve(null),
     jurnalRefs()
   ]);
+  if (STATE.page !== 'jurnal' && STATE.page !== 'entry-jurnal') return;   /* halaman sudah berubah */
   if (Array.isArray(statR)) { listR = statR; statR = null; }   /* server lama tanpa act=stat membalas daftar penuh */
   const list = listR || [];
   const st = statR;
@@ -1672,10 +1738,9 @@ async function pageJurnal() {
   if (bKwTerakhir) bKwTerakhir.onclick = cetakKwitansiTerakhir;
   $$('[data-arah]').forEach(b => b.onclick = () => {
     if (f.arah === b.dataset.arah) return;
-    JEDIT = null; JCUR = null;
-    STATE.jurnal.arah = b.dataset.arah;
-    $$('#content .tab[data-arah]').forEach(t => t.classList.toggle('on', t === b));   // umpan balik instan
-    pageJurnal();
+    /* pindah arah lewat hash — navigate() merender ulang, mereset form edit
+       (pageJurnal) & menyinkronkan item sidebar; umpan balik ikut render */
+    location.hash = '#/' + STATE.page + '/' + b.dataset.arah;
   });
 
   /* cocokkan nama santri: persis → awalan → mengandung (unik) — dipakai arah masuk & keluar */
@@ -2358,8 +2423,14 @@ async function pageJurnal() {
 
   /* --- aksi baris --- */
   $$('[data-jedit]').forEach(b => b.onclick = () => {
-    /* mode riwayat (Jurnal Kas) tanpa form → buka formnya di Entry Jurnal */
-    if (!hanyaEntry) { JEDIT = b.dataset.jedit; location.hash = '#/entry-jurnal'; return; }
+    /* mode riwayat (Jurnal Kas) tanpa form → buka formnya di Entry Jurnal (arah ikut) */
+    if (!hanyaEntry) {
+      JEDIT = b.dataset.jedit;
+      const h = '#/entry-jurnal/' + (STATE.jurnal.arah === 'keluar' ? 'keluar' : 'masuk');
+      if ((location.hash.split('?')[0] || '') === h) pageJurnal();
+      else location.hash = h;
+      return;
+    }
     jurnalMuatEdit(b.dataset.jedit);
   });
   $$('[data-jkw]').forEach(b => b.onclick = () => bukaKwitansiBKK(b.dataset.jkw));
@@ -2670,10 +2741,12 @@ function upjHintSaldo(el, cfg, v, list) {
 
 /** Buka Entry Jurnal dengan preset akun kas khusus (form entry ada di halaman ini) */
 function bukaJurnalKas(cfg, arah) {
-  STATE.jurnal = Object.assign({}, STATE.jurnal, { arah: arah === 'keluar' ? 'keluar' : 'masuk', preset: cfg ? cfg.kode : '' });
+  const a = arah === 'keluar' ? 'keluar' : 'masuk';
+  STATE.jurnal = Object.assign({}, STATE.jurnal, { arah: a, preset: cfg ? cfg.kode : '' });
   JEDIT = null;
-  if (location.hash.split('?')[0] === '#/entry-jurnal') pageJurnal();
-  else location.hash = '#/entry-jurnal';
+  const h = '#/entry-jurnal/' + a;
+  if ((location.hash.split('?')[0] || '') === h) pageJurnal();
+  else location.hash = h;
 }
 
 /* =========================================================
@@ -2837,8 +2910,9 @@ async function pageMutasi(kode, opt) {
   if (!cfg) { location.hash = '#/dashboard'; return; }
   const upj = peranUpj();
   const f = Object.assign({ dari: '', sampai: '', q: '', jenis_transaksi: 'semua', santri_id: '', tab: 'mutasi' }, STATE.mutasi[kode]);
-  /* UPJ: tab Rekap Saldo per Santri dipindah ke menu terpisah (#/rekap-saldo) */
-  f.tab = upj ? 'mutasi' : (f.tab === 'rekap' ? 'rekap' : 'mutasi');
+  /* tab mengikuti bagian hash (#/mutasi-us/mutasi|rekap); UPJ: tab Rekap Saldo per Santri
+     dipindah ke menu terpisah (#/rekap-saldo) sehingga selalu pakai Mutasi */
+  f.tab = upj ? 'mutasi' : (STATE.sub === 'rekap' ? 'rekap' : 'mutasi');
   STATE.mutasi[kode] = f;
   const diMutasi = f.tab === 'mutasi';
 
@@ -2911,15 +2985,6 @@ async function pageMutasi(kode, opt) {
       <div class="stat keluar"><div class="stat-ico">⬇️</div><div class="stat-label">Total Keluar</div><div class="stat-value" id="m-keluar-v" style="font-size:19px">${fmt(data.total_keluar)}</div><div class="stat-sub">periode ditampilkan</div></div>
       <div class="stat iuran"><div class="stat-ico">📒</div><div class="stat-label">Jumlah Mutasi</div><div class="stat-value" id="m-jumlah-v">${data.jumlah}</div><div class="stat-sub">baris pada filter ini</div></div>
     </div>
-
-    ${upj ? '' : `
-    <div class="card card-pad mt no-print">
-      <div class="tabs" style="border:none;background:none;padding:0">
-        <button type="button" class="tab ${diMutasi ? 'on' : ''}" data-mtab="mutasi">📒 Mutasi</button>
-        <button type="button" class="tab ${diMutasi ? '' : 'on'}" data-mtab="rekap">🧾 Rekap Saldo per Santri <span id="m-rtab-jml">(${rekap.length})</span></button>
-        <span class="muted" style="font-size:12px;margin-left:auto">Filter tanggal & santri di bawah berlaku untuk mutasi maupun rekap</span>
-      </div>
-    </div>`}
 
     ${kode === 'us' ? `
     <div class="card card-pad mt no-print" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px">
@@ -3069,13 +3134,6 @@ async function pageMutasi(kode, opt) {
       </div>
     </div>`}`;
 
-  /* --- submenu tab: Mutasi | Rekap Saldo per Santri --- */
-  $$('[data-mtab]').forEach(b => b.onclick = () => {
-    if (STATE.mutasi[kode].tab === b.dataset.mtab) return;
-    STATE.mutasi[kode].tab = b.dataset.mtab;
-    pageMutasi(kode);
-  });
-
   /* --- pembagian uang saku kumulatif (khusus halaman Uang Saku) --- */
   const bPemb = $('#m-pembagian');
   if (bPemb) bPemb.onclick = () => modalPembagian(santri, kode);
@@ -3177,7 +3235,6 @@ async function pageMutasi(kode, opt) {
           keluar+= Number(r.keluar) || 0;
         });
         setTeks('m-rjudul', '(' + vis.length + ')');
-        setTeks('m-rtab-jml', '(' + vis.length + ')');
         setTeks('m-rft-jml', 'Total ' + vis.length + ' santri');
         setTeks('m-rft-awal', fmt(awal));
         setTeks('m-rft-masuk', fmt(masuk));
@@ -3221,13 +3278,13 @@ async function pageMutasi(kode, opt) {
   $$('[data-medit]').forEach(b => b.onclick = () => {
     const j = list.find(x => x.id === b.dataset.medit);
     if (!j) return;
+    const a = j.arah === 'keluar' ? 'keluar' : 'masuk';
     JEDIT = j.id;
-    STATE.jurnal = Object.assign({}, STATE.jurnal, {
-      arah: j.arah === 'keluar' ? 'keluar' : 'masuk', preset: ''
-    });
+    STATE.jurnal = Object.assign({}, STATE.jurnal, { arah: a, preset: '' });
     toast('Membuka ' + (j.no_bkm || j.no_bkk || '') + ' di Entry Jurnal untuk diedit');
-    if (location.hash.split('?')[0] === '#/entry-jurnal') pageJurnal();
-    else location.hash = '#/entry-jurnal';
+    const h = '#/entry-jurnal/' + a;
+    if ((location.hash.split('?')[0] || '') === h) pageJurnal();
+    else location.hash = h;
   });
   $$('[data-mdel]').forEach(b => b.onclick = async () => {
     if (!confirm('Hapus mutasi ini? Transaksi kas terkait ikut terhapus & saldo akun menyesuaikan.')) return;
@@ -3250,6 +3307,7 @@ async function pageSaldoAkun() {
     API.get('/api/pengaturan'),
     API.get('/api/saldo-bank')
   ]);
+  if (STATE.page !== 'saldo-akun') return;   /* halaman sudah berubah */
   const list = Array.isArray(data.list) ? data.list : [];
   const banks = Array.isArray(bk.banks) ? bk.banks : [];
   const riwayat = Array.isArray(bk.riwayat) ? bk.riwayat : [];
@@ -3474,6 +3532,16 @@ async function pageSaldoAkun() {
     SEC_SALDO_AKUN[b.dataset.sec] = !SEC_SALDO_AKUN[b.dataset.sec];
     syncSeksi();
   });
+  /* datang dari item sidebar (#/saldo-akun/rincian|rekonsiliasi): paksa tampil + gulir ke bagian */
+  const subMasukSa = STATE.subEntry; STATE.subEntry = null;
+  if (subMasukSa === 'rincian' || subMasukSa === 'rekonsiliasi') {
+    SEC_SALDO_AKUN[subMasukSa] = false;
+    syncSeksi();
+    requestAnimationFrame(() => {
+      const el = $('#sec-' + subMasukSa);
+      if (el) window.scrollTo({ top: Math.max(0, el.getBoundingClientRect().top + window.scrollY - 90), behavior: 'smooth' });
+    });
+  }
   $('#sa-csv').onclick = () => {
     const awalBank = banks.reduce((a, b) => a + (Number(b.awal) || 0), 0);
     downloadCsv(`saldo-akun-pemasukan-${today()}.csv`, [
@@ -4068,6 +4136,8 @@ async function pageRekapSaldoUpj() {
   c.innerHTML = `<div class="empty"><div class="empty-ico">⏳</div><p>Memuat data…</p></div>`;
 
   const f = Object.assign({ akun: 'us', dari: '', sampai: '' }, STATE.rekapSaldo);
+  /* akun mengikuti bagian hash (#/rekap-saldo/us|tab|lain) — hash polos = Uang Saku */
+  f.akun = (STATE.sub && MUTASI_CFG[STATE.sub]) ? STATE.sub : 'us';
   if (!MUTASI_CFG[f.akun]) f.akun = 'us';
   STATE.rekapSaldo = f;
   const cfg = MUTASI_CFG[f.akun];
@@ -4155,11 +4225,7 @@ async function pageRekapSaldoUpj() {
       <div class="card-head"><h3>🧾 Rekap Saldo per Santri — ${esc(cfg.akun)}</h3>
         <span class="muted">saldo berjalan tiap santri pada periode ${periodeTxt}</span></div>
       <div class="card-pad" style="padding-bottom:0">
-        <div class="tabs" style="border:none;background:none;padding:0">
-          ${Object.values(MUTASI_CFG).map(k => `<button type="button" class="tab ${k.kode === f.akun ? 'on' : ''}" data-rtab="${k.kode}">${k.ico} ${esc(k.akun)}</button>`).join('')}
-          <span class="muted" style="font-size:12px;margin-left:auto">Tab &amp; filter berlaku untuk rekap santri di bawah</span>
-        </div>
-        <div class="flex mt" style="flex-wrap:wrap;gap:10px;align-items:flex-end">
+        <div class="flex" style="flex-wrap:wrap;gap:10px;align-items:flex-end">
           <div class="field"><label>Dari</label><input type="date" id="rs-dari" value="${f.dari}"></div>
           <div class="field"><label>Sampai</label><input type="date" id="rs-sampai" value="${f.sampai}"></div>
           <button class="btn" id="rs-csv">⬇ CSV</button>
@@ -4181,13 +4247,6 @@ async function pageRekapSaldoUpj() {
         <tbody><tr><td colspan="7" class="muted" style="text-align:center;padding:24px">Belum ada mutasi ${esc(cfg.akun)} pada filter ini.</td></tr></tbody>`}
       </table></div>
     </div>`;
-
-  /* --- tab akun (mutasi per_santri ikut berganti) --- */
-  $$('[data-rtab]').forEach(b => b.onclick = () => {
-    if (STATE.rekapSaldo.akun === b.dataset.rtab) return;
-    STATE.rekapSaldo.akun = b.dataset.rtab;
-    pageRekapSaldoUpj();
-  });
 
   /* --- filter tanggal --- */
   const applyFilter = () => {
@@ -6952,9 +7011,10 @@ function tawarLangkahBerikut(setelah, baruTerisi) {
   }
   if (!next) { return; }
   if (confirm(`✔ Langkah "${langkah[i].nama}" sudah terisi.\n\nLanjut ke ${next.id === 'bayar' ? 'menu' : 'langkah berikutnya'} — ${next.nama}?`)) {
-    STATE.gaji = Object.assign({}, STATE.gaji, { tab: next.id, detail: '' });
-    pageGaji();
-    window.scrollTo(0, 0);
+    STATE.gaji = Object.assign({}, STATE.gaji, { detail: '' });
+    const h = '#/gaji/' + next.id;
+    if ((location.hash.split('?')[0] || '') === h) pageGaji();
+    else location.hash = h;   /* navigate() merender tab baru + membuka item sidebar */
   }
 }
 
@@ -7012,6 +7072,8 @@ async function gajiPollCek() {
 async function pageGaji() {
   GJ_KOTOR = false;
   const f = Object.assign({ q: '', detail: '', tab: 'rekap', kelompok: '', insPeriode: '' }, STATE.gaji);
+  /* tab mengikuti bagian hash (#/gaji/rekap|guru|insentif|bayar) — hash polos = Rekap Insentif */
+  f.tab = ['rekap', 'guru', 'insentif', 'bayar'].includes(STATE.sub) ? STATE.sub : 'rekap';
   STATE.gaji = f;
   const qs = f.q ? '?q=' + encodeURIComponent(f.q) : '';
   const [gr, gj, akun, set, jns, det, ins] = await Promise.all([
@@ -7293,10 +7355,8 @@ async function pageGaji() {
   $$('[data-gj-tab]').forEach(el => {
     el.onclick = () => {
       if (el.dataset.gjTab === f.tab) return;
-      if (!gajiBolehPindah()) return;
-      STATE.gaji = Object.assign({}, STATE.gaji, { tab: el.dataset.gjTab });
-      pageGaji();
-      window.scrollTo(0, 0);
+      /* konfirmasi kanvas kotor + pindah tab = tanggung jawab navigate() (hash = sumber tab) */
+      location.hash = '#/gaji/' + el.dataset.gjTab;
     };
   });
   if (f.tab === 'rekap') { insInitTab(f); }
@@ -8121,8 +8181,11 @@ function allJenisOpsi(santriObj, custom) {
 
 async function pageSantri() {
   const f = Object.assign({ q: '', kelas: 'semua', grup: 'umum' }, STATE.santri);
+  /* grup kolom mengikuti bagian hash (#/santri/spp dst.) — hash polos = Umum */
+  f.grup = ['umum', 'spp', 'infaq', 'laundry', 'lainnya', 'kas', 'semua'].includes(STATE.sub) ? STATE.sub : 'umum';
   STATE.santri = f;
   const [list, custom] = await Promise.all([API.get('/api/santri'), API.get('/api/kolom-custom')]);
+  if (STATE.page !== 'santri') return;   /* halaman sudah berubah */
   STATE.santriCustom = custom;
   const kelasUnik = [...new Set(list.map(s => s.kelas))].sort((a, b) => a.localeCompare(b));
   /* q TIDAK dipakai menyaring di sini — pencarian menyaring baris di tempat (pasangFilterTabel) */
@@ -8134,7 +8197,6 @@ async function pageSantri() {
   const totalTunggakan = rows.reduce((a, s) => a + nilaiSantri(s, 'tunggakan_spp') + nilaiSantri(s, 'tunggakan_infaq') + nilaiSantri(s, 'tunggakan_laundry') + nilaiSantri(s, 'tunggakan_daftar_ulang'), 0);
 
   const cols = kolomTabelSantri(f.grup, custom);
-  const grupTab = [['umum', 'Umum'], ['spp', 'SPP'], ['infaq', 'Infaq Wajib'], ['laundry', 'Laundry Wajib'], ['lainnya', 'Lainnya'], ['kas', '💰 Kas Khusus'], ['semua', 'Semua']];
 
   const th = cols.map(c => `<th class="${c.t === 'num' || c.t === 'rupiah' ? 'num' : ''} ${c.key === 'no' || c.key === 'nama' ? 'sticky-col' + (c.key === 'nama' ? '2' : '') : ''}">${esc(c.nama)}</th>`).join('');
   const td = (s, c) => {
@@ -8190,13 +8252,8 @@ async function pageSantri() {
       <button class="btn btn-primary" id="s-add">＋ Tambah Santri</button>
     </div>
 
-    <div class="tabs card-pad" style="padding-bottom:0">
-      ${grupTab.map(([k, n]) => `<button class="tab ${f.grup === k ? 'on' : ''}" data-grup="${k}">${n}</button>`).join('')}
-      <span class="muted" style="margin-left:auto;font-size:12px">${cols.length - 1} kolom ditampilkan • geser ke samping untuk melihat semua</span>
-    </div>
-
     <div class="card">
-      <div class="card-head"><h3>Daftar Santri <span id="s-judul">(${rows.length})</span></h3><span class="muted">Klik Edit untuk ubah tagihan per santri</span></div>
+      <div class="card-head"><h3>Daftar Santri <span id="s-judul">(${rows.length})</span></h3><span class="muted">${cols.length - 1} kolom ditampilkan — geser ke samping untuk melihat semua · Klik Edit untuk ubah tagihan per santri</span></div>
       <div class="table-wrap">
         ${rows.length ? `<table class="tbl-santri" id="s-tbl">
           <thead><tr>${th}</tr></thead>
@@ -8231,7 +8288,6 @@ async function pageSantri() {
   });
   $('#s-kelas').onchange = () => { STATE.santri.kelas = $('#s-kelas').value; pageSantri(); };
   $('#s-reset').onclick = () => { STATE.santri = { q: '', kelas: 'semua', grup: STATE.santri.grup }; pageSantri(); };
-  $$('.tab[data-grup]').forEach(b => b.onclick = () => { STATE.santri.grup = b.dataset.grup; pageSantri(); });
   $('#s-add').onclick = () => formSantri(null, custom);
   if ($('#s-add2')) $('#s-add2').onclick = () => formSantri(null, custom);
   $$('[data-edit]').forEach(b => b.onclick = () => formSantri(rows.find(x => x.id === b.dataset.edit), custom));
@@ -8460,6 +8516,7 @@ async function pageRekap() {
   if (f.periode === 'kumulatif') qs.set('periode_sampai', thisMonth());
   else if (f.periode && f.periode !== 'semua') qs.set('periode', f.periode);
   const tags = await API.get('/api/tagihan' + (qs.toString() ? '?' + qs.toString() : ''));
+  if (STATE.page !== 'rekap') return;   /* halaman sudah berubah */
 
   /* agregat per santri × jenis iuran */
   const agg = {}, colTot = {}, rowMap = {};
@@ -8670,8 +8727,9 @@ async function pageRekap() {
   };
   if ($('#rk-jurnal')) $('#rk-jurnal').onclick = () => {
     STATE.jurnal.arah = 'masuk';
-    if ((location.hash.split('?')[0] || '') === '#/entry-jurnal') pageJurnal();
-    else location.hash = '#/entry-jurnal';
+    const h = '#/entry-jurnal/masuk';
+    if ((location.hash.split('?')[0] || '') === h) pageJurnal();
+    else location.hash = h;
   };
 }
 
@@ -9928,6 +9986,15 @@ async function pageLaporanCetak() {
     catch (e) { toast(e.message || 'Gagal menyiapkan cetak semua', 'error'); }
     finally { bSemua.disabled = false; bSemua.textContent = label; }
   };
+
+  /* datang dari item sidebar (#/laporan-cetak/<jenis> — klik = LANGSUNG cetak): jalankan
+     tombol Cetak jenis itu sekali; subEntry dikonsumsi di sini sehingga ganti tanggal /
+     render ulang tidak mencetak ulang */
+  const subMasukLc = STATE.subEntry; STATE.subEntry = null;
+  if (subMasukLc && DAFTAR.some(x => x.id === subMasukLc)) {
+    const bLc = document.querySelector('[data-lc="' + subMasukLc + '"]');
+    if (bLc) bLc.click();
+  }
 }
 
 /* =========================================================
@@ -11201,17 +11268,8 @@ async function pageKwitansi() {
    ========================================================= */
 async function pagePengaturan() {
   const p = await API.get('/api/pengaturan');
+  if (STATE.page !== 'pengaturan') return;   /* halaman sudah berubah */
   $('#content').innerHTML = `
-    <div class="tabs set-nav no-print" id="set-nav">
-      <button type="button" class="tab on" data-sec="sec-profil">🕌 Profil</button>
-      <button type="button" class="tab" data-sec="sec-kategori">🗂️ Kategori</button>
-      <button type="button" class="tab" data-sec="sec-akun">📚 Akun Kas</button>
-      <button type="button" class="tab" data-sec="akun-login">🔐 Akun Login</button>
-      <button type="button" class="tab" data-sec="sec-backup">💾 Backup</button>
-      <button type="button" class="tab" data-sec="sec-wa">🔗 WhatsApp</button>
-      <button type="button" class="tab" data-sec="sec-drive">☁️ Google Drive</button>
-      <button type="button" class="tab" data-sec="sec-zona">⚠️ Zona Berbahaya</button>
-    </div>
     <div class="grid grid-2">
       <div class="card" id="sec-profil">
         <div class="card-head"><h3>🕌 Profil Pesantren</h3></div>
@@ -12025,7 +12083,9 @@ async function pagePengaturan() {
 
   const loadKat = async () => {
     const kat = await API.get('/api/kategori');
-    $('#k-list').innerHTML = `<table><tbody>${kat.map(k => `
+    const kotak = $('#k-list');
+    if (!kotak) return;   /* sudah pindah halaman selesai memuat */
+    kotak.innerHTML = `<table><tbody>${kat.map(k => `
       <tr>
         <td><span class="kat-dot" style="background:${k.warna}"></span>${esc(k.nama)}</td>
         <td><span class="badge ${k.jenis}">${k.jenis === 'masuk' ? 'Masuk' : 'Keluar'}</span></td>
@@ -12060,6 +12120,7 @@ async function pagePengaturan() {
   const loadAkun = async () => {
     try { AKUN = await API.get('/api/akun'); }
     catch (e) { return toast(e.message, 'error'); }
+    if (!$('#ak-tb-masuk')) return;   /* sudah pindah halaman selesai memuat */
     const sistem = new Set(AKUN.sistem || []), terikat = new Set(AKUN.terikat || []), baru = new Set(AKUN.baru || []);
     const saldoMap = AKUN.saldo || {};
     const barisAkun = (nama, jenis) => {
@@ -12179,30 +12240,21 @@ async function pagePengaturan() {
     catch (e) { toast(e.message, 'error'); }
   };
 
-  /* --- submenu Pengaturan: tombol lompat ke tiap bagian (lengket di bawah topbar)
-         + sorot tombol bagian yang sedang lewat di layar (scrollspy) --- */
-  const setNav = $('#set-nav');
-  if (setNav) {
-    const topH = $('.topbar') ? $('.topbar').offsetHeight : 0;
-    setNav.style.top = topH + 'px';
-    const item = [...setNav.querySelectorAll('.tab')]
-      .map(b => ({ b, el: document.getElementById(b.dataset.sec) })).filter(x => x.el);
-    const offset = () => topH + setNav.offsetHeight + 10;
-    setNav.querySelectorAll('.tab').forEach(b => b.onclick = () => {
-      const el = document.getElementById(b.dataset.sec); if (!el) return;
-      window.scrollTo({ top: Math.max(0, el.getBoundingClientRect().top + window.scrollY - offset()), behavior: 'smooth' });
+  /* --- submenu pindah ke sidebar: datang dari item (#/pengaturan/<bagian>) = gulir
+         halus ke bagian itu (nav sticky lama + scrollspy sudah dihapus) --- */
+  const subMasukSet = STATE.subEntry; STATE.subEntry = null;
+  const PENG_SEC = {
+    profil: 'sec-profil', kategori: 'sec-kategori', akun: 'sec-akun', login: 'akun-login',
+    backup: 'sec-backup', wa: 'sec-wa', drive: 'sec-drive', zona: 'sec-zona',
+  };
+  const idSec = PENG_SEC[subMasukSet];
+  if (idSec) {
+    requestAnimationFrame(() => {
+      const el = document.getElementById(idSec);
+      if (!el) return;
+      const topH = $('.topbar') ? $('.topbar').offsetHeight : 0;
+      window.scrollTo({ top: Math.max(0, el.getBoundingClientRect().top + window.scrollY - topH - 10), behavior: 'smooth' });
     });
-    const spy = () => {
-      if (STATE.page !== 'pengaturan' || !setNav.isConnected) return;
-      const y = offset() + 30;
-      let aktif = item[0];
-      for (const s of item) { if (s.el.getBoundingClientRect().top <= y) aktif = s; }
-      item.forEach(s => s.b.classList.toggle('on', s === aktif));
-    };
-    if (window.__setNav) window.removeEventListener('scroll', window.__setNav);
-    window.__setNav = spy;
-    window.addEventListener('scroll', spy, { passive: true });
-    spy();
   }
 
   pageAkun();
@@ -12217,7 +12269,8 @@ async function pageAkun() {
   box.innerHTML = `<div class="card card-pad muted">Memuat daftar akun…</div>`;
   let d;
   try { d = await API.get('/api/pengguna'); }
-  catch (e) { box.innerHTML = `<div class="card card-pad">⚠️ ${esc(e.message)}</div>`; return; }
+  catch (e) { box.innerHTML = `<div class="card card-pad">⚠ ${esc(e.message)}</div>`; return; }
+  if (!box.isConnected) return;   /* sudah pindah halaman selesai memuat */
 
   const list = d.list || [];
   const admin = list.find(x => x.peran === 'admin' && x.username === SESI.username) || list.find(x => x.peran === 'admin');
@@ -13142,8 +13195,11 @@ async function kkBukaAdmin(sid) {
 
 async function pageKepulangan() {
   const f = Object.assign({ q: '', status: 'semua' }, STATE.kepulangan);
+  /* status mengikuti bagian hash (#/kepulangan/lunas dst.) — hash polos = Semua */
+  f.status = ['semua', 'lunas', 'siap', 'belum', 'terkunci'].includes(STATE.sub) ? STATE.sub : 'semua';
   STATE.kepulangan = f;
   const d = await API.get('/api/kepulangan');
+  if (STATE.page !== 'kepulangan') return;   /* halaman sudah berubah */
   /* q TIDAK dipakai menyaring di sini — pencarian menyaring baris di tempat (pasangFilterTabel) */
   const list = (d.list || []).filter(r => {
     if (f.status === 'lunas' && !r.lunas) return false;
@@ -13152,8 +13208,6 @@ async function pageKepulangan() {
     if (f.status === 'terkunci' && !r.terkunci) return false;
     return true;
   });
-  const chips = [['semua', 'Semua'], ['lunas', 'Lunas'], ['siap', 'Rencana/Kesanggupan'], ['belum', 'Belum Lengkap'], ['terkunci', 'Terkunci']]
-    .map(([v, l]) => `<button class="chip${f.status === v ? ' aktif' : ''}" data-status="${v}">${l}</button>`).join('');
   const badgeR = (r) => r.lunas ? '<span class="badge lunas">Lunas</span>'
     : r.terkunci ? '<span class="badge belum">Terkunci</span>'
     : r.siap ? '<span class="badge lunas">Siap Unduh</span>'
@@ -13181,7 +13235,6 @@ async function pageKepulangan() {
       <div class="card-pad">
         <div class="flex" style="gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px">
           <input id="kk-q" placeholder="Cari nama / NIS…" value="${esc(f.q)}" style="flex:1;min-width:180px">
-          <div class="wali-chips">${chips}</div>
         </div>
         <div class="table-wrap">
           ${list.length ? `<table id="kk-tbl">
@@ -13199,7 +13252,6 @@ async function pageKepulangan() {
     nomor: true,
     hitung: (vis) => setTeks('kk-judul', vis.length + ' ditampilkan')
   });
-  $$('[data-status]', $('#content')).forEach(b => b.onclick = () => { STATE.kepulangan.status = b.dataset.status; pageKepulangan(); });
   $$('[data-kk]', $('#content')).forEach(b => b.onclick = () => kkBukaAdmin(b.dataset.kk));
 }
 

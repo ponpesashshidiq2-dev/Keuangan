@@ -164,6 +164,27 @@ button, input, select, textarea { font: inherit; color: inherit; }
   font-weight: 700;
 }
 .nav-ico { font-size: 16px; width: 20px; text-align: center; }
+/* anak submenu halaman (level 2) — hanya tampil saat halaman induknya aktif */
+.nav-sub2 {
+  margin: 1px 0 7px 12px; padding-left: 10px;
+  border-left: 1px dashed var(--border);
+  animation: navSubBuka .18s ease;
+}
+.nav-sub2[hidden] { display: none; }   /* aturan [hidden] UA kalah dari aturan display author */
+.nav-sub-item {
+  display: flex; align-items: center; gap: 8px;
+  padding: 7px 10px; border-radius: 8px;
+  color: var(--muted); text-decoration: none;
+  font-size: 12.6px; font-weight: 500; margin-bottom: 2px;
+  border: 1px solid transparent;
+  transition: background .15s, color .15s, border-color .15s;
+}
+.nav-sub-item:hover { background: var(--green-50); color: var(--gold); }
+.nav-sub-item.aktif {
+  color: var(--gold); background: var(--green-50);
+  border-color: var(--border); font-weight: 700;
+  box-shadow: inset 2px 0 0 var(--gold);
+}
 
 .sidebar-foot { padding: 14px 16px; border-top: 1px solid var(--border); }
 .saldo-mini {
@@ -505,15 +526,6 @@ canvas.chart { width: 100%; display: block; }
 }
 .tab:hover { border-color: var(--green-500); color: var(--gold); }
 .tab.on { background: var(--gold); border-color: var(--gold); color: #fff; }
-
-/* submenu Pengaturan — deretan tombol lompat per bagian, lengket di bawah topbar.
-   Selector .tabs.set-nav (bukan .set-nav saja) supaya menang atas .tabs { position:relative } */
-.tabs.set-nav {
-  position: sticky; top: 0; z-index: 15;
-  border-radius: var(--radius); border-bottom: 1px solid var(--border);
-  margin-bottom: 14px; box-shadow: 0 6px 16px rgba(0, 0, 0, .18);
-}
-.tabs.set-nav .tab { flex: none; }
 
 /* ---------------- ALUR 3 LANGKAH GAJI: Data Guru → Jenis Insentif → Rekap ---------------- */
 .tab-step {
