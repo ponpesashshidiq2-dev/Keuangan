@@ -2058,10 +2058,12 @@ async function pageJurnal() {
 
       if (JEDIT) {
         if (!tunggal.tanggal || !tunggal.nama || !(tunggal.nominal > 0)) return toast('Tanggal, nama & nominal wajib diisi', 'error');
+        const lepas = entryLoadingMulai();
         try {
           await API.put('/api/jurnal/' + JEDIT, tunggal);
           toast('Jurnal diperbarui — kas ikut disesuaikan');
         } catch (e) { return toast(e.message, 'error'); }
+        finally { lepas(); }
         refreshSaldo(); jurnalSetelahEntry(); return;
       }
 
@@ -2087,28 +2089,35 @@ async function pageJurnal() {
         buktiKePayload(payload, 'transfer', 'bukti_transfer_b64', 'hapus_bukti_transfer');
         if (!payload.tanggal || !payload.nama) return toast('Tanggal & nama wajib diisi', 'error');
         let r = null;
+        const lepas = entryLoadingMulai();
         try {
           r = await API.post('/api/jurnal', payload);
           const nT = JPILIH.size, nK = kaskus.length;
           toast((nT ? `${nT} tagihan` : '') + (nT && nK ? ' + ' : '') + (nK ? `${nK} kas khusus` : '') + ` tercatat — total ${fmt(r.total)}`);
           STATE.jurnal.tanggal = payload.tanggal;
         } catch (e) { return toast(e.message, 'error'); }
+        finally { lepas(); }
         const noBkmMasuk = (Array.isArray(r.jurnal) && r.jurnal[0] && r.jurnal[0].no_bkm) || '';
         refreshSaldo(); jurnalSetelahEntry();   /* form langsung kosong — draf keranjang ikut dibuang */
-        if (noBkmMasuk) kirimInfoWaWali(noBkmMasuk, payload.nama);
+        /* info WA wali ditunda sebentar supaya tidak berebut server satu-thread
+           dengan penyegaran kartu/statistik yang baru saja dimulai */
+        if (noBkmMasuk) setTimeout(() => kirimInfoWaWali(noBkmMasuk, payload.nama), 700);
         return;
       }
 
       if (!tunggal.tanggal || !tunggal.nama || !(tunggal.nominal > 0)) return toast('Tanggal, nama & nominal wajib diisi', 'error');
       let rT = null;
+      const lepas = entryLoadingMulai();
       try {
         rT = await API.post('/api/jurnal', tunggal);
         toast('Entry tersimpan ke jurnal & kas');
         STATE.jurnal.tanggal = tunggal.tanggal;
       } catch (e) { return toast(e.message, 'error'); }
+      finally { lepas(); }
       refreshSaldo(); jurnalSetelahEntry();
-      /* kas masuk utk santri (termasuk preset kas khusus) → info + kwitansi ke WA wali */
-      if (rT && rT.no_bkm && cocok) kirimInfoWaWali(rT.no_bkm, tunggal.nama);
+      /* kas masuk utk santri (termasuk preset kas khusus) → info + kwitansi ke WA wali
+         ditunda sebentar agar penyegaran kartu/statistik jalan lebih dulu */
+      if (rT && rT.no_bkm && cocok) setTimeout(() => kirimInfoWaWali(rT.no_bkm, tunggal.nama), 700);
     };
   } else {
     jurnalAkunSelect('keluar', '');
@@ -2189,6 +2198,7 @@ async function pageJurnal() {
           return toast('Saldo uang saku ' + sUS.nama + ' Rp 0 — tidak bisa mencatat kas keluar uang saku', 'error');
         }
       }
+      const lepas = entryLoadingMulai();
       try {
         if (JEDIT) {
           await API.put('/api/jurnal/' + JEDIT, payload);
@@ -2201,6 +2211,7 @@ async function pageJurnal() {
         }
         refreshSaldo(); jurnalSetelahEntry();
       } catch (e) { toast(e.message, 'error'); }
+      finally { lepas(); }
     };
   }
   const batalEl = $('#j-batal');   /* null di mode riwayat (form tak dirender) */
@@ -2494,6 +2505,25 @@ async function jurnalSegarkanRingkas() {
 function jurnalSetelahEntry() {
   jurnalFormKosongkan();
   jurnalSegarkanRingkas();
+}
+
+/** Status simpan pada tombol Entry — tampilkan "⏳ Menyimpan…", blokir klik ganda
+    (termasuk "Entry dari Keranjang" yang memakai tombol yang sama) selama request
+    berjalan. Kembalikan fungsi pelepas — panggil di blok finally. */
+function entryLoadingMulai() {
+  const b = $('#j-entry'), k = $('#ker-entry');
+  const labelLama = b ? b.textContent : '';
+  if (b) { b.disabled = true; b.textContent = '⏳ Menyimpan…'; }
+  if (k) { k.disabled = true; }
+  return () => {
+    if (b) {
+      b.disabled = false;
+      /* teks hanya dikembalikan bila masih status simpan — jangan menimpa label
+         yang sudah diganti jurnalFormKosongkan ('✔ Entry') saat entry sukses */
+      if (b.textContent === '⏳ Menyimpan…') { b.textContent = labelLama || '✔ Entry'; }
+    }
+    if (k) { k.disabled = false; }
+  };
 }
 
 /* =========================================================

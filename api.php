@@ -906,8 +906,11 @@ if (!$publik && !$PORTAL_SERVICE) {
 /* Rutin Google Drive (hanya admin, maksimal 1x tiap 60 detik): mengunggah berkas
    arsip yang belum masuk Drive lalu memangkas file lokal yang sudah lewat masa
    cache. Kegagalan di sini tidak boleh merusak request yang sedang berjalan.
-   p=gdrive dikecualikan — pengaturannya sendiri sudah menjalankan rutin itu. */
-if ($SESI && (string)($SESI['peran'] ?? '') === 'admin' && $p !== 'gdrive') {
+   p=gdrive dikecualikan — pengaturannya sendiri sudah menjalankan rutin itu.
+   HANYA pada GET: php -S melayani satu request pada satu waktu, jadi rutin unggah
+   (bisa detik sampai puluhan detik) pada request simpan akan menunda Entry Jurnal
+   sampai rutin itu selesai — biarkan berjalan di request baca yang tidak menentukan. */
+if ($SESI && (string)($SESI['peran'] ?? '') === 'admin' && $p !== 'gdrive' && $method === 'GET') {
     try { gd_jalan($db); } catch (\Throwable $eG) { /* abaikan */ }
 }
 
@@ -1919,8 +1922,16 @@ function bukti_simpan(string $dataUri, string $prefix, string $nomor): string {
     if ($dataUri === '') { return ''; }
     $safe = preg_replace('/[^A-Za-z0-9_-]/', '_', $nomor);
     $path = simpan_gambar($dataUri, $prefix . '_' . ($safe !== '' ? $safe : 'tanpa-nomor'));
-    global $db;
-    gd_simpan_lokal($path, $db);          // ikut diarsipkan ke Google Drive
+    /* Unggahan Google Drive TIDAK dijalankan di sini: berkas sudah tersimpan lokal
+       dan ikut dipindai gd_daftar_arsip() → gd_jalan() mengarsipkannya pada rutin
+       berikutnya (indeks menandai pending bila belum terunggah). Entry jadi tidak
+       menunggu 1-2 request jaringan Drive (timeout 15-30 dtk) di dalam request simpan.
+       Bila nama file sudah pernah terunggah (edit menimpa foto lama), tandai pending
+       supaya isi Drive ikut diperbarui saat rutin berjalan — bukan menampilkan foto basi. */
+    $idx = gd_index_baca();
+    if (!empty($idx[$path]['id'])) {
+        gd_index_set($path, ['id' => (string)$idx[$path]['id'], 'ok' => false, 'ts' => time()]);
+    }
     return $path;
 }
 /** Hapus file bukti jurnal hanya bila tidak lagi dipakai jurnal lain */

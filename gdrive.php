@@ -199,8 +199,11 @@ function gd_unggah(string $rel, array $c, bool $paksa = false): array {
 
     $isi = (string)file_get_contents($abs);
 
-    /* sudah ada & dipaksa → timpa isi file Drive (PATCH uploadType=media) */
-    if ($sudahOk) {
+    /* sudah ada id → timpa isi file Drive (PATCH uploadType=media). Pakai id saja
+       sebagai syarat (bukan $sudahOk): percobaan PATCH yang gagal (ok=false, id lama)
+       harus diulang sebagai timpa, bukan unggah baru yang menggandakan file — juga
+       dipakai saat foto bukti lama ditimpa dan diarsipkan ulang oleh gd_jalan(). */
+    if ($idLama !== '') {
         $r = gd_http($c['api'] . '/upload/drive/v3/files/' . rawurlencode($idLama) . '?uploadType=media',
             'PATCH', ['Authorization: Bearer ' . $t['token'], 'Content-Type: ' . gd_mime($rel)],
             $isi, 30);
@@ -355,10 +358,14 @@ function gd_jalan(array $db, bool $paksa = false): array {
 
     $h = ['ok' => true, 'unggah' => 0, 'pangkas' => 0, 'gagal' => 0, 'err' => ''];
     $gagalBerturut = 0;
+    /* batas waktu: rutin ini jalan DI DALAM request panel (php -S satu thread) —
+       unggahan yang menggantung menunda Entry Jurnal & request lain. Berhenti setelah
+       ~5 detik; sisa antrean dilanjutkan rutin berikutnya (indeks tetap menandai pending). */
+    $batasWaktu = microtime(true) + 5;
 
     $idx = gd_index_baca();
     foreach (gd_daftar_arsip() as $rel) {
-        if ($h['unggah'] >= 15) { break; }
+        if ($h['unggah'] >= 15 || microtime(true) >= $batasWaktu) { break; }
         if (!empty($idx[$rel]['ok'])) { continue; }
         $r = gd_unggah($rel, $c);
         if ($r['ok']) { $h['unggah']++; $gagalBerturut = 0; $idx = gd_index_baca(); }
