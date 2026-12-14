@@ -87,63 +87,80 @@
     </div>
 
     <nav class="nav">
-      <p class="nav-label" data-upj="1">Menu Utama</p>
-      <a href="#/dashboard" class="nav-item" data-page="dashboard" data-upj="1">
-        <span class="nav-ico">🏠</span> Dashboard
-      </a>
-      <a href="#/entry-jurnal" class="nav-item" data-page="entry-jurnal">
-        <span class="nav-ico">✍️</span> Entry Jurnal
-      </a>
-      <a href="#/jurnal" class="nav-item" data-page="jurnal">
-        <span class="nav-ico">📒</span> Jurnal Kas
-      </a>
-      <a href="#/rekap" class="nav-item" data-page="rekap">
-        <span class="nav-ico">🧮</span> Rekap Pembayaran
-      </a>
-      <a href="#/santri" class="nav-item" data-page="santri">
-        <span class="nav-ico">👨‍🎓</span> Data Santri
-      </a>
-      <p class="nav-label" data-upj="1">Kas Khusus</p>
-      <a href="#/kaskus-keluar" class="nav-item" data-page="kaskus-keluar" data-upj="1">
-        <span class="nav-ico">📤</span> Kas Khusus Keluar
-      </a>
-      <a href="#/mutasi-us" class="nav-item" data-page="mutasi-us" data-upj="1">
-        <span class="nav-ico">🪙</span> Uang Saku
-      </a>
-      <a href="#/mutasi-tab" class="nav-item" data-page="mutasi-tab" data-upj="1">
-        <span class="nav-ico">🏦</span> Tabungan
-      </a>
-      <a href="#/mutasi-lain" class="nav-item" data-page="mutasi-lain" data-upj="1">
-        <span class="nav-ico">📄</span> Tagihan Lain
-      </a>
-      <a href="#/rekap-saldo" class="nav-item" data-page="rekap-saldo" data-upj="1" data-upj-only="1">
-        <span class="nav-ico">🧮</span> Rekap Saldo
-      </a>
-      <a href="#/kreditur" class="nav-item" data-page="kreditur">
-        <span class="nav-ico">🤝</span> Kreditur
-      </a>
-      <a href="#/gaji" class="nav-item" data-page="gaji">
-        <span class="nav-ico">💼</span> Gaji Guru
-      </a>
-      <p class="nav-label">Analisa</p>
-      <a href="#/surat-tagihan" class="nav-item" data-page="surat-tagihan">
-        <span class="nav-ico">✉️</span> Surat Tagihan
-      </a>
-      <a href="#/kepulangan" class="nav-item" data-page="kepulangan">
-        <span class="nav-ico">🎫</span> Kartu Kepulangan
-      </a>
-      <a href="#/laporan" class="nav-item" data-page="laporan">
-        <span class="nav-ico">📊</span> Laporan Keuangan
-      </a>
-      <a href="#/laporan-cetak" class="nav-item" data-page="laporan-cetak">
-        <span class="nav-ico">🖨️</span> Cetak Laporan
-      </a>
-      <a href="#/saldo-akun" class="nav-item" data-page="saldo-akun">
-        <span class="nav-ico">🧾</span> Saldo Akun Pemasukan
-      </a>
-      <a href="#/pengaturan" class="nav-item" data-page="pengaturan">
-        <span class="nav-ico">⚙️</span> Pengaturan
-      </a>
+      <!-- Grup menu: tombol (nav-label + nav-grup) → submenu muncul di bawahnya saat diklik.
+           Pilihan buka/tutup diingat di localStorage (keuangan.navGrup); saat halaman
+           berubah, grup berisi menu aktif dibuka otomatis oleh app.js. -->
+      <button type="button" class="nav-label nav-grup" data-grup="utama" data-upj="1" aria-expanded="false" aria-controls="sub-utama">
+        <span>Menu Utama</span><span class="nav-caret" aria-hidden="true">▾</span>
+      </button>
+      <div class="nav-sub" id="sub-utama" data-grup="utama">
+        <a href="#/dashboard" class="nav-item" data-page="dashboard" data-upj="1">
+          <span class="nav-ico">🏠</span> Dashboard
+        </a>
+        <a href="#/entry-jurnal" class="nav-item" data-page="entry-jurnal">
+          <span class="nav-ico">✍️</span> Entry Jurnal
+        </a>
+        <a href="#/jurnal" class="nav-item" data-page="jurnal">
+          <span class="nav-ico">📒</span> Jurnal Kas
+        </a>
+        <a href="#/rekap" class="nav-item" data-page="rekap">
+          <span class="nav-ico">🧮</span> Rekap Pembayaran
+        </a>
+        <a href="#/santri" class="nav-item" data-page="santri">
+          <span class="nav-ico">👨‍🎓</span> Data Santri
+        </a>
+        <a href="#/saldo-akun" class="nav-item" data-page="saldo-akun">
+          <span class="nav-ico">🧾</span> Saldo Akun Pemasukan
+        </a>
+        <a href="#/gaji" class="nav-item" data-page="gaji">
+          <span class="nav-ico">💼</span> Gaji Guru
+        </a>
+        <a href="#/kreditur" class="nav-item" data-page="kreditur">
+          <span class="nav-ico">🤝</span> Kreditur
+        </a>
+      </div>
+
+      <button type="button" class="nav-label nav-grup" data-grup="kaskus" data-upj="1" aria-expanded="false" aria-controls="sub-kaskus">
+        <span>Kas Khusus</span><span class="nav-caret" aria-hidden="true">▾</span>
+      </button>
+      <div class="nav-sub" id="sub-kaskus" data-grup="kaskus">
+        <a href="#/kaskus-keluar" class="nav-item" data-page="kaskus-keluar" data-upj="1">
+          <span class="nav-ico">📤</span> Kas Khusus Keluar
+        </a>
+        <a href="#/mutasi-us" class="nav-item" data-page="mutasi-us" data-upj="1">
+          <span class="nav-ico">🪙</span> Uang Saku
+        </a>
+        <a href="#/mutasi-tab" class="nav-item" data-page="mutasi-tab" data-upj="1">
+          <span class="nav-ico">🏦</span> Tabungan
+        </a>
+        <a href="#/mutasi-lain" class="nav-item" data-page="mutasi-lain" data-upj="1">
+          <span class="nav-ico">📄</span> Tagihan Lain
+        </a>
+        <a href="#/rekap-saldo" class="nav-item" data-page="rekap-saldo" data-upj="1" data-upj-only="1">
+          <span class="nav-ico">🧮</span> Rekap Saldo
+        </a>
+      </div>
+
+      <button type="button" class="nav-label nav-grup" data-grup="analisa" aria-expanded="false" aria-controls="sub-analisa">
+        <span>Analisa</span><span class="nav-caret" aria-hidden="true">▾</span>
+      </button>
+      <div class="nav-sub" id="sub-analisa" data-grup="analisa">
+        <a href="#/surat-tagihan" class="nav-item" data-page="surat-tagihan">
+          <span class="nav-ico">✉️</span> Surat Tagihan
+        </a>
+        <a href="#/kepulangan" class="nav-item" data-page="kepulangan">
+          <span class="nav-ico">🎫</span> Kartu Kepulangan
+        </a>
+        <a href="#/laporan" class="nav-item" data-page="laporan">
+          <span class="nav-ico">📊</span> Laporan Keuangan
+        </a>
+        <a href="#/laporan-cetak" class="nav-item" data-page="laporan-cetak">
+          <span class="nav-ico">🖨️</span> Cetak Laporan
+        </a>
+        <a href="#/pengaturan" class="nav-item" data-page="pengaturan">
+          <span class="nav-ico">⚙️</span> Pengaturan
+        </a>
+      </div>
     </nav>
 
     <div class="sidebar-foot">

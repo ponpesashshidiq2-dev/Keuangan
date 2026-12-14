@@ -328,6 +328,42 @@ const MENU_UPJ = {
   'rekap-saldo': ['Rekap Saldo', 'Masuk, keluar & saldo ketiga akun kas khusus — sinkron dengan jurnal pengurus (akun admin)']
 };
 
+/* ---------------- Submenu grup sidebar ----------------
+   Grup menu (Menu Utama / Kas Khusus / Analisa) berupa TOMBOL; submenu muncul di
+   bawahnya saat diklik. Bawaan TERTUTUP; grup berisi halaman aktif dibuka otomatis
+   oleh navigate(), dan pilihan buka/tutup diingat di localStorage. */
+const KUNCI_NAV_GRUP = 'keuangan.navGrup';
+function navGrupState() {
+  try {
+    const j = JSON.parse(localStorage.getItem(KUNCI_NAV_GRUP) || '{}');
+    return (j && typeof j === 'object' && !Array.isArray(j)) ? j : {};
+  } catch (e) { return {}; }
+}
+/** buka/tutup satu grup; simpan=false dipakai saat hanya menerapkan state tersimpan */
+function navGrupTerapkan(grup, buka, simpan = true) {
+  if (!grup) return;
+  const sub = document.querySelector('.nav-sub[data-grup="' + grup + '"]');
+  const btn = document.querySelector('.nav-grup[data-grup="' + grup + '"]');
+  if (sub) sub.classList.toggle('buka', !!buka);
+  if (btn) btn.setAttribute('aria-expanded', buka ? 'true' : 'false');
+  if (simpan) {
+    const st = navGrupState();
+    if (buka) st[grup] = 1; else delete st[grup];
+    try { localStorage.setItem(KUNCI_NAV_GRUP, JSON.stringify(st)); } catch (e) {}
+  }
+}
+function navGrupMuat() {
+  const st = navGrupState();
+  $$('.nav-grup').forEach(b => navGrupTerapkan(b.dataset.grup, !!st[b.dataset.grup], false));
+}
+$$('.nav-grup').forEach(b => {
+  b.onclick = () => {
+    const sub = document.querySelector('.nav-sub[data-grup="' + b.dataset.grup + '"]');
+    navGrupTerapkan(b.dataset.grup, !(sub && sub.classList.contains('buka')));
+  };
+});
+navGrupMuat();
+
 /** Sembunyikan semua menu di luar hak akses UPJ & ganti nama menu (dipanggil setiap ganti tampilan) */
 function terapkanMenuPeran() {
   const upj = peranUpj();
@@ -342,6 +378,14 @@ function terapkanMenuPeran() {
     setTeksNav(a, ganti ? ganti[0] : a.dataset.navTeks);
   });
   $$('.nav-label').forEach(p => { p.style.display = (upj && p.dataset.upj !== '1') ? 'none' : ''; });
+  /* grup tanpa menu yang tampil (mis. Analisa untuk sesi UPJ) — sembunyikan
+     tombol grup & submenunya supaya tidak ada grup kosong */
+  $$('.nav-sub').forEach(sub => {
+    const ada = $$('.nav-item', sub).some(a => a.style.display !== 'none');
+    sub.style.display = ada ? '' : 'none';
+    const btn = document.querySelector('.nav-grup[data-grup="' + sub.dataset.grup + '"]');
+    if (btn) btn.style.display = ada ? '' : 'none';
+  });
   const btn = $('#btnTambahCepat');
   if (btn) btn.style.display = upj ? 'none' : '';
   const lbl = $('#sidebarSaldoLabel');
@@ -507,6 +551,11 @@ function navigate() {
   }
   STATE.page = page;
   $$('.nav-item').forEach(a => a.classList.toggle('active', a.dataset.page === page));
+  /* grup submenu berisi menu aktif dibuka otomatis — menu selalu terlihat walau
+     submenu bawaannya tertutup (pilihan buka/tutup manual tetap diingat) */
+  const navAktif = document.querySelector('.nav-item.active');
+  const subAktif = navAktif && navAktif.closest ? navAktif.closest('.nav-sub') : null;
+  if (subAktif && subAktif.dataset.grup) navGrupTerapkan(subAktif.dataset.grup, true);
   const judul = (peranUpj() && MENU_UPJ[page]) ? MENU_UPJ[page] : TITLES[page];
   $('#pageTitle').textContent = judul[0];
   $('#pageSub').textContent = judul[1];
