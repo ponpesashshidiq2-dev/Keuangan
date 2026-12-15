@@ -715,6 +715,13 @@ canvas.chart { width: 100%; display: block; }
 }
 .wa-wali input { accent-color: var(--green-600); width: 15px; height: 15px; margin-top: 1px; cursor: pointer; }
 .wa-wali .muted { color: var(--muted); }
+/* penanda sakelar MATI — supaya "WA tidak dikirim" terlihat sebelum Entry, bukan hanya sesudahnya */
+.wa-wali-off {
+  display: inline-block; margin-top: 6px; padding: 3px 10px;
+  background: var(--red-soft); color: #dc2626; border: 1px solid #dc2626;
+  border-radius: 999px; font-size: 11.5px; font-weight: 700;
+}
+.wa-wali-off[hidden] { display: none; }
 
 /* ---------------- TABEL STICKY (santri) ---------------- */
 .tbl-santri th.sticky-col, .tbl-santri td.sticky-col {

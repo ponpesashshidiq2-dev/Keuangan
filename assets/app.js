@@ -1308,13 +1308,18 @@ function pesanKwitansiWa(it, set, namaFallback) {
 
 /** Entry kas masuk sukses → antre info rincian + gambar kwitansi ke WA wali (No WA dari Data Santri) */
 async function kirimInfoWaWali(noBkm, namaFallback) {
-  if (!noBkm || !waWaliAktif()) return;
+  if (!noBkm) return;
+  /* sakelar MATI jangan pernah diam — tanpa pesan ini pengguna mengira fitur rusak
+     (padahal hanya kotak di bawah form yang tak tercentang) */
+  if (!waWaliAktif()) {
+    return toast('Info WA wali DILEWATI — sakelar "Kirim ke WhatsApp wali" di bawah form Entry Kas Masuk sedang MATI. Centang kotak itu lalu entry ulang.', 'error');
+  }
   try {
     const r = await API.get('/api/kwitansi?' + new URLSearchParams({ q: noBkm, limit: 50 }));
     const it = (r.list || []).find(x => x.no_bkm === noBkm);
     if (!it) return toast('Info WA wali tidak terkirim — BKM ' + noBkm + ' tidak ditemukan', 'error');
     const hp = String(it.no_wa || '').trim();
-    if (!hp) return toast('Info WA wali dilewati — belum ada No WA untuk santri ini (isi di Data Santri)');
+    if (!hp) return toast('Info WA wali dilewati — belum ada No WA untuk ' + (it.nama || namaFallback || 'penerima ini') + ' (isi di Data Santri)');
     const set = await API.get('/api/pengaturan');
       const gambar = (await kwitansiCanvas(it, set)).toDataURL('image/png');
     const pesan = pesanKwitansiWa(it, set, namaFallback);
@@ -1626,6 +1631,7 @@ async function pageJurnal() {
           <label class="wa-wali"><input type="checkbox" id="j-wa-wali">
             <span>📤 Kirim info pembayaran + gambar kwitansi ke WhatsApp wali <span class="muted">(No WA dari Data Santri) — otomatis setelah Entry sukses</span></span>
           </label>
+          <b class="wa-wali-off" id="j-wa-wali-off" hidden>⚠ SAKELAR MATI — WA tidak dikirim</b>
         </div>
         <p class="hint muted" id="j-hint" style="margin-top:10px">Pilih nama santri untuk munculkan daftar tagihan yang belum terbayar — atau langsung isi nominal & akun untuk kas masuk manual.</p>`
         : `
@@ -2097,9 +2103,19 @@ async function pageJurnal() {
       jurnalToggleKreditur();
     };
 
-    /* sakelar kirim info + kwitansi ke WA wali — pilihan diingat di browser */
+    /* sakelar kirim info + kwitansi ke WA wali — pilihan diingat di browser.
+       Status MATI ditampilkan di form (bukan hanya di dalam kepala pengguna) supaya
+       entry berikutnya tak terlihat "rusak" padahal sakelarnya tak tercentang. */
     const cbWa = $('#j-wa-wali');
-    if (cbWa) { cbWa.checked = waWaliAktif(); cbWa.onchange = () => waWaliSimpan(cbWa.checked); }
+    if (cbWa) {
+      const cbWaOff = $('#j-wa-wali-off');
+      const cbWaSinkron = () => {
+        cbWa.checked = waWaliAktif();
+        if (cbWaOff) cbWaOff.hidden = cbWa.checked;
+      };
+      cbWaSinkron();
+      cbWa.onchange = () => { waWaliSimpan(cbWa.checked); cbWaSinkron(); };
+    }
 
     /* tombol keranjang: Entry memakai alur entry biasa (satu nomor BKM) */
     const bKerEntry = $('#ker-entry');
@@ -2216,6 +2232,7 @@ async function pageJurnal() {
         /* info WA wali ditunda sebentar supaya tidak berebut server satu-thread
            dengan penyegaran kartu/statistik yang baru saja dimulai */
         if (noBkmMasuk) setTimeout(() => kirimInfoWaWali(noBkmMasuk, payload.nama), 700);
+        else toast('Info WA wali tidak diantre — server tidak mengembalikan nomor BKM', 'error');
         return;
       }
 
@@ -2229,9 +2246,14 @@ async function pageJurnal() {
       } catch (e) { return toast(e.message, 'error'); }
       finally { lepas(); }
       refreshSaldo(); jurnalSetelahEntry();
-      /* kas masuk utk santri (termasuk preset kas khusus) → info + kwitansi ke WA wali
-         ditunda sebentar agar penyegaran kartu/statistik jalan lebih dulu */
-      if (rT && rT.no_bkm && cocok) setTimeout(() => kirimInfoWaWali(rT.no_bkm, tunggal.nama), 700);
+      /* kas masuk (termasuk preset kas khusus) → info + kwitansi ke WA wali, ditunda
+         sebentar agar penyegaran kartu/statistik jalan lebih dulu.
+         TANPA syarat "nama cocok santri" di sini: dulu entry yang nama penerimanya tak
+         cocok persis dengan Data Santri dilewati SENYAP (tanpa pesan apa pun) padahal
+         server justru pencocok nama sendiri utk No WA — biarkan kirimInfoWaWali yang
+         memutuskan (dia sudah memberi pesan bila No WA benar-benar tidak ada). */
+      if (rT && rT.no_bkm) setTimeout(() => kirimInfoWaWali(rT.no_bkm, tunggal.nama), 700);
+      else toast('Info WA wali tidak diantre — server tidak mengembalikan nomor BKM', 'error');
     };
   } else {
     jurnalAkunSelect('keluar', '');
