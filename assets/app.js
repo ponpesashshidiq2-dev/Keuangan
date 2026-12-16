@@ -13581,6 +13581,22 @@ async function pageKepulangan() {
   const barisR = (r) => r.lunas ? '—'
     : [r.rencana_ok ? '📅 rencana lengkap' : '', r.kesanggupan ? '✍️ kesanggupan' : '',
        r.angsur_lewat ? '⏱ ' + r.angsur_lewat + ' angsur lewat batas' : ''].filter(Boolean).join('<br>') || '—';
+  /* Surat Pernyataan Kesanggupan - hanya untuk santri yang BELUM lunas */
+  const suratR = (r) => {
+    if (r.lunas) return '<td class="nowrap muted">—</td>';
+    const pn = r.pernyataan;
+    if (!pn) return '<td class="nowrap"><small class="muted">Surat belum dibuat</small></td>';
+    const st = pn.wa && typeof pn.wa === 'object' ? String(pn.wa.status || '') : '';
+    const stTxt = st === 'terkirim' ? 'WA terkirim' : st === 'gagal' ? 'WA gagal'
+      : (st === 'antre' || st === 'proses') ? 'WA antre' : '';
+    const stCls = st === 'terkirim' ? 'lunas' : st === 'gagal' ? 'belum' : '';
+    const url = String(pn.gambar_url || '').split('?')[0];
+    const tgl = String(pn.dibuat || '').slice(0, 10);
+    return `<td class="nowrap">📄 ${url ? `<a href="${esc(url)}" target="_blank" rel="noopener">Lihat surat</a>` : 'Surat pernyataan'}
+      ${pn.nama ? `<br><small class="muted">${esc(pn.nama)}</small>` : ''}
+      ${tgl ? `<br><small class="muted">${esc(tglLabel(tgl))}</small>` : ''}
+      ${stTxt ? `<br><span class="badge ${stCls}">${stTxt}</span>` : ''}</td>`;
+  };
   const rows = list.map((r, i) => `
     <tr>
       <td class="num">${i + 1}</td>
@@ -13589,6 +13605,7 @@ async function pageKepulangan() {
       <td class="num ${r.jumlah_belum ? 'neg' : 'pos'}">${r.jumlah_belum ? fmt(r.sisa_total) : 'Lunas'}</td>
       <td>${badgeR(r)}</td>
       <td class="nowrap">${barisR(r)}</td>
+      ${suratR(r)}
       <td class="actions"><button class="btn btn-sm" data-kk="${esc(r.santri.id)}"${r.boleh_unduh ? '' : ` disabled title="${esc(r.alasan)}"`}>🎫 Kartu</button></td>
     </tr>`).join('');
 
@@ -13604,7 +13621,7 @@ async function pageKepulangan() {
         </div>
         <div class="table-wrap">
           ${list.length ? `<table id="kk-tbl">
-            <thead><tr><th class="num">No</th><th>NIS</th><th>Santri</th><th class="num">Sisa Tagihan</th><th>Status</th><th>Rencana / Kesanggupan</th><th></th></tr></thead>
+            <thead><tr><th class="num">No</th><th>NIS</th><th>Santri</th><th class="num">Sisa Tagihan</th><th>Status</th><th>Rencana / Kesanggupan</th><th>Surat Pernyataan</th><th></th></tr></thead>
             <tbody>${rows}</tbody></table>`
           : `<div class="empty"><div class="empty-ico">🎫</div><p>Tidak ada santri pada filter ini.</p></div>`}
         </div>

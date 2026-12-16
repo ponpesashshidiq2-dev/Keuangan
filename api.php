@@ -1462,23 +1462,28 @@ function kepulangan_profil(array $db): array {
     ];
 }
 
+/** Surat Pernyataan Kesanggupan satu santri + status antrean WA terakhirnya.
+    Dipakai payload 1 santri DAN daftar admin supaya tampilannya selalu sama. */
+function kepulangan_pernyataan(array $db, string $sid): ?array {
+    $recP = kepulangan_cari($db, $sid);
+    $pn   = ($recP && is_array($recP['pernyataan'] ?? null)) ? $recP['pernyataan'] : null;
+    if (!$pn) { return null; }
+    $pn['gambar_url'] = gambar_v((string)($pn['gambar'] ?? ''));
+    $pn['wa'] = null;
+    $antreW = is_array($db['antre_wa'] ?? null) ? $db['antre_wa'] : [];
+    foreach (array_reverse($antreW) as $itW) {
+        if ((string)($itW['tipe'] ?? '') === 'pernyataan' && (string)($itW['ref'] ?? '') === (string)$sid) {
+            $pn['wa'] = ['status' => (string)($itW['status'] ?? ''), 'selesai' => (string)($itW['selesai'] ?? '')];
+            break;
+        }
+    }
+    return $pn;
+}
+
 /** payload portal wali — juga dipakai GET p=kepulangan&sid= utk admin (preview/unduh kartu) */
 function kepulangan_payload(array $db, array $sW, string $sid): array {
     $ev = kepulangan_eval($db, $sid);
-    /* Surat Pernyataan Kesanggupan (diisi wali + tanda tangan) — gambar_url utk pratinjau */
-    $recP = kepulangan_cari($db, $sid);
-    $pn   = ($recP && is_array($recP['pernyataan'] ?? null)) ? $recP['pernyataan'] : null;
-    if ($pn) {
-        $pn['gambar_url'] = gambar_v((string)($pn['gambar'] ?? ''));
-        $pn['wa'] = null;
-        $antreW = is_array($db['antre_wa'] ?? null) ? $db['antre_wa'] : [];
-        foreach (array_reverse($antreW) as $itW) {
-            if ((string)($itW['tipe'] ?? '') === 'pernyataan' && (string)($itW['ref'] ?? '') === (string)$sid) {
-                $pn['wa'] = ['status' => (string)($itW['status'] ?? ''), 'selesai' => (string)($itW['selesai'] ?? '')];
-                break;
-            }
-        }
-    }
+    $pn = kepulangan_pernyataan($db, $sid);
     return [
         'santri' => [
             'id' => $sid, 'nis' => (string)($sW['nis'] ?? ''), 'nama' => (string)($sW['nama'] ?? ''),
@@ -2033,6 +2038,7 @@ if ($p === 'kepulangan') {
             'terkunci'       => $ev['terkunci'],
             'rencana_ok'     => $ev['rencana_ok'],
             'kesanggupan'    => $ev['kesanggupan'],
+            'pernyataan'     => kepulangan_pernyataan($db, (string)$sK['id']),
             'jumlah_tagihan' => $ev['jumlah_tagihan'],
             'jumlah_belum'   => $ev['jumlah_belum'],
             'sisa_total'     => $ev['sisa_total'],
