@@ -1371,12 +1371,14 @@ function kepulangan_eval(array $db, string $sid): array {
         if ($tlIdx !== null) {
             $rT = $rows[$tlIdx];
             if ($utangTl > $rT['sisa'] + 0.01) {
-                $lama           = $rT['sisa'];
-                $rT['nominal']  = $rT['dibayar'] + $utangTl;
-                $rT['sisa']     = $utangTl;
-                $rT['status']   = $rT['dibayar'] <= 0 ? 'belum' : 'sebagian';
-                $rows[$tlIdx]   = $rT;
-                $sisaTotal     += $utangTl - $lama;
+                $lama              = $rT['sisa'];
+                $rT['nominal']     = $rT['dibayar'] + $utangTl;
+                $rT['sisa']        = $utangTl;
+                $rT['tampil_sisa'] = $utangTl;
+                $rT['status']      = $rT['dibayar'] <= 0 ? 'belum' : 'sebagian';
+                $rows[$tlIdx]      = $rT;
+                $nomTotal         += $utangTl - $lama;
+                $sisaTotal        += $utangTl - $lama;
                 if ($lama <= 0) { $jumlahBelum++; }
                 $lunas = false;
             }
@@ -1394,6 +1396,7 @@ function kepulangan_eval(array $db, string $sid): array {
                 'nominal'     => $utangTl,
                 'dibayar'     => 0.0,
                 'sisa'        => $utangTl,
+                'tampil_sisa' => $utangTl,
                 'status'      => 'belum',
                 'rencana'     => null,
                 'angsur'      => null,
