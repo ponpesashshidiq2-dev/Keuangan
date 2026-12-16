@@ -13137,7 +13137,7 @@ function waliBarisKepulangan(r) {
       <div class="wali-kk-plan">${plan}</div>
       <div class="kk-form" id="kk-f-rencana-${id}" hidden>
         <input type="date" data-inp-rencana="${id}" value="${esc(r.rencana || '')}">
-        <button class="btn btn-sm btn-primary" data-simpan-rencana="${id}">Simpan Rencana</button>
+        <span class="hint">Pilih tanggal, lalu simpan lewat tombol di bawah ↓</span>
       </div>
       ${r.angsur_able ? `
       <div class="kk-form kk-form-angsur" id="kk-f-angsur-${id}" hidden>
@@ -13154,7 +13154,7 @@ function waliBarisKepulangan(r) {
           </div>`).join('')}
         </div>
         <div class="kk-angsur-total muted" data-total="${id}"></div>
-        <button class="btn btn-sm btn-primary" data-simpan-angsur="${id}" style="margin-top:6px">Simpan Angsur</button>
+        <span class="hint" style="width:100%">Lengkapi tanggal + nominal (total = sisa), lalu simpan lewat tombol di bawah ↓</span>
       </div>` : ''}
     </div>
     <div class="wali-kk-aksi">
@@ -13279,6 +13279,11 @@ function pernyataanSuratHTML(d, isi) {
     </article>`;
 }
 
+/* Draf Surat Pernyataan antar render — supaya nama/alamat & tanda tangan yang
+   belum dikirim tidak hilang saat halaman dirender ulang (mis. setelah tombol
+   Simpan Semua Rencana Bayar). Disimpan per santri. */
+let pnDraf = { sid: '', nama: '', alamat: '', ttd: '' };
+
 /* ---------------- Kartu Kepulangan (portal wali) ---------------- */
 async function waliKepulangan() {
   waliMuat();
@@ -13289,10 +13294,12 @@ async function waliKepulangan() {
   const rows = belum.map(waliBarisKepulangan).join('');
   const statusTeks = d.lunas ? 'Lunas' : d.terkunci ? 'Terkunci' : d.siap ? 'Rencana Lengkap' : 'Belum Lengkap';
   const statusCls  = d.lunas || d.siap ? 'hijau' : 'merah';
-  /* isian terakhir Surat Pernyataan (dipakai ulang saat kirim ulang) */
+  /* isian terakhir Surat Pernyataan (dipakai ulang saat kirim ulang / render ulang) */
+  const sidPn = String((d.santri || {}).id || '');
+  const pakaiDraf = pnDraf.sid === sidPn;
   const pnAwal = {
-    nama:   (d.pernyataan && d.pernyataan.nama)   || '',
-    alamat: (d.pernyataan && d.pernyataan.alamat) || '',
+    nama:   pakaiDraf ? pnDraf.nama   : ((d.pernyataan && d.pernyataan.nama)   || ''),
+    alamat: pakaiDraf ? pnDraf.alamat : ((d.pernyataan && d.pernyataan.alamat) || ''),
   };
 
   c.innerHTML = `
@@ -13317,32 +13324,35 @@ async function waliKepulangan() {
     <div class="card">
       <div class="card-head"><div><h3>🧾 Tagihan Belum Lunas</h3>
         <span class="muted">${belum.length} tagihan · ${fmt(d.sisa_total)} — rencana bayar wajib setelah tanggal kepulangan</span></div></div>
-      <div class="card-pad"><div class="wali-rows">${rows}</div></div>
-    </div>
-
-    <div class="card">
-      <div class="card-head"><div><h3>✍️ Surat Pernyataan Kesanggupan</h3>
-        <span class="muted">Tanda tangan Mudir, Bendahara &amp; stempel tercetak otomatis — surat dikirim ke WhatsApp wali</span></div></div>
       <div class="card-pad">
-        <div class="form-grid">
-          <div class="field full"><label for="pn-nama">Nama Pembuat Pernyataan</label>
-            <input id="pn-nama" maxlength="120" placeholder="Nama orang tua / wali" value="${esc(pnAwal.nama)}"></div>
-          <div class="field full"><label for="pn-alamat">Alamat Pembuat Pernyataan</label>
-            <textarea id="pn-alamat" rows="2" maxlength="200" placeholder="Alamat lengkap">${esc(pnAwal.alamat)}</textarea></div>
-          <div class="field full"><label>Tanda Tangan</label>
-            <div class="tt-box"><canvas id="pn-cv"></canvas></div>
-            <div class="flex" style="gap:8px;margin-top:6px;align-items:center;flex-wrap:wrap">
-              <button class="btn btn-sm" id="pn-hapus">🗑 Hapus</button>
-              <span class="hint">Gambar tanda tangan dengan jari atau mouse di kotak putih.</span>
-            </div></div>
+        <div class="wali-rows">${rows}</div>
+
+        <div class="pn-blok">
+          <div class="pn-blok-judul"><h3>✍️ Surat Pernyataan Kesanggupan</h3>
+            <span class="muted">Tanda tangan Mudir, Bendahara &amp; stempel tercetak otomatis — surat dikirim ke WhatsApp wali</span></div>
+          <div class="form-grid">
+            <div class="field full"><label for="pn-nama">Nama Pembuat Pernyataan</label>
+              <input id="pn-nama" maxlength="120" placeholder="Nama orang tua / wali" value="${esc(pnAwal.nama)}"></div>
+            <div class="field full"><label for="pn-alamat">Alamat Pembuat Pernyataan</label>
+              <textarea id="pn-alamat" rows="2" maxlength="200" placeholder="Alamat lengkap">${esc(pnAwal.alamat)}</textarea></div>
+            <div class="field full"><label>Tanda Tangan</label>
+              <div class="tt-box"><canvas id="pn-cv"></canvas></div>
+              <div class="flex" style="gap:8px;margin-top:6px;align-items:center;flex-wrap:wrap">
+                <button class="btn btn-sm" id="pn-hapus">🗑 Hapus</button>
+                <span class="hint">Gambar tanda tangan dengan jari atau mouse di kotak putih.</span>
+              </div></div>
+          </div>
+
+          <button class="btn btn-primary btn-block" id="pn-simpan" style="margin-top:12px">💾 Simpan Semua Rencana Bayar</button>
+          <p class="hint" style="margin-top:6px">Satu tombol menyimpan rencana bayar seluruh tagihan di atas.</p>
+
+          <div id="pn-preview" class="pn-gulir" style="margin-top:14px"></div>
+
+          <button class="btn btn-primary btn-block" id="pn-kirim" style="margin-top:12px">📄 Buat Surat &amp; Kirim ke WhatsApp</button>
+          <p class="hint" style="margin-top:8px">${d.pernyataan
+            ? `✅ Surat terakhir dibuat ${esc(tglLabel(String(d.pernyataan.dibuat || '').slice(0, 10)))} — <a href="${esc(d.pernyataan.gambar_url || '')}" target="_blank" rel="noopener">lihat gambar surat</a>`
+            : `Surat akan dikirim ke nomor WhatsApp wali${d.santri.no_wa ? ' ' + esc(d.santri.no_wa) : ''}.`}</p>
         </div>
-
-        <div id="pn-preview" class="pn-gulir" style="margin-top:14px"></div>
-
-        <button class="btn btn-primary btn-block" id="pn-kirim" style="margin-top:12px">📄 Buat Surat &amp; Kirim ke WhatsApp</button>
-        <p class="hint" style="margin-top:8px">${d.pernyataan
-          ? `✅ Surat terakhir dibuat ${esc(tglLabel(String(d.pernyataan.dibuat || '').slice(0, 10)))} — <a href="${esc(d.pernyataan.gambar_url || '')}" target="_blank" rel="noopener">lihat gambar surat</a>`
-          : `Surat akan dikirim ke nomor WhatsApp wali${d.santri.no_wa ? ' ' + esc(d.santri.no_wa) : ''}.`}</p>
       </div>
     </div>` : ''}`;
 
@@ -13364,12 +13374,13 @@ async function waliKepulangan() {
 
   /* ---------- Surat Pernyataan Kesanggupan (pratinjau + kirim WhatsApp) ---------- */
   const pnBox = $('#pn-preview', c);
-  const pnState = { nama: pnAwal.nama, alamat: pnAwal.alamat, ttd: '' };
+  const pnState = { nama: pnAwal.nama, alamat: pnAwal.alamat, ttd: pakaiDraf ? pnDraf.ttd : '' };
+  const pnSimpanDraf = () => { pnDraf = { sid: sidPn, nama: pnState.nama, alamat: pnState.alamat, ttd: pnState.ttd }; };
   const pnRender = () => { if (pnBox) pnBox.innerHTML = pernyataanSuratHTML(d, pnState); };
   if (pnBox) pnRender();
   const pnNama = $('#pn-nama', c), pnAlamat = $('#pn-alamat', c);
-  if (pnNama)   pnNama.oninput   = () => { pnState.nama = pnNama.value; pnRender(); };
-  if (pnAlamat) pnAlamat.oninput = () => { pnState.alamat = pnAlamat.value; pnRender(); };
+  if (pnNama)   pnNama.oninput   = () => { pnState.nama = pnNama.value; pnSimpanDraf(); pnRender(); };
+  if (pnAlamat) pnAlamat.oninput = () => { pnState.alamat = pnAlamat.value; pnSimpanDraf(); pnRender(); };
 
   const pnCv = $('#pn-cv', c);
   if (pnCv) {
@@ -13379,6 +13390,12 @@ async function waliKepulangan() {
     const g = pnCv.getContext('2d');
     g.scale(dpr, dpr);
     g.lineWidth = 3; g.lineCap = 'round'; g.lineJoin = 'round'; g.strokeStyle = '#0f172a';
+    /* tanda tangan dari draf (render ulang) digambar ulang ke kanvas */
+    if (pnState.ttd) {
+      const im = new Image();
+      im.onload = () => { try { g.drawImage(im, 0, 0, W, H); } catch (e) {} };
+      im.src = pnState.ttd;
+    }
     let menggambar = false, last = null;
     const posisi = (e) => {
       const r = pnCv.getBoundingClientRect();
@@ -13391,7 +13408,7 @@ async function waliKepulangan() {
       } catch (e) { return true; }
       return false;
     };
-    const pnSimpanTtd = () => { pnState.ttd = adaGoresan() ? pnCv.toDataURL('image/png') : ''; pnRender(); };
+    const pnSimpanTtd = () => { pnState.ttd = adaGoresan() ? pnCv.toDataURL('image/png') : ''; pnSimpanDraf(); pnRender(); };
     pnCv.addEventListener('pointerdown', (e) => { menggambar = true; last = posisi(e); pnCv.setPointerCapture(e.pointerId); e.preventDefault(); });
     pnCv.addEventListener('pointermove', (e) => {
       if (!menggambar) return;
@@ -13427,6 +13444,46 @@ async function waliKepulangan() {
     } catch (e) { toast(e.message, 'error'); pnKirim.disabled = false; }
   };
 
+  /* Satu tombol menyimpan rencana bayar SELURUH tagihan (bukan per tagihan) —
+     hanya form yang SEDANG TERBUKA ikut dikirim (act=rencana-semua), supaya
+     data lama yang belum disentuh tidak ikut ditulis ulang. */
+  const pnSimpan = $('#pn-simpan', c);
+  if (pnSimpan) pnSimpan.onclick = async () => {
+    const rencana = [], angsur = [], lewat = [];
+    belum.forEach(r => {
+      const id = r.id;
+      if (!id) return;                                  // baris sintetis Tagihan Lain tanpa id
+      const fr = $(`#kk-f-rencana-${id}`, c);
+      if (fr && !fr.hidden) {
+        const inp = $(`[data-inp-rencana="${id}"]`, c);
+        if (inp && inp.value) { rencana.push({ id, tanggal: inp.value }); return; }
+        return;                                         // form terbuka tapi tanggal kosong
+      }
+      const fa = $(`#kk-f-angsur-${id}`, c);
+      if (!fa || fa.hidden) return;
+      const baris = barisAngsur(id).filter(x => x.tanggal);
+      if (!baris.length) return;
+      const total = baris.reduce((a, x) => a + (Number(x.nominal) || 0), 0);
+      const sisaR = Number(r.sisa) || 0;
+      if (baris.some(x => !(Number(x.nominal) > 0)) || Math.abs(total - sisaR) > 0.5) {
+        lewat.push(r.label); return;                    // belum lengkap / total ≠ sisa
+      }
+      angsur.push({ id, angsur: baris });
+    });
+    if (lewat.length) {
+      return toast('Lengkapi dulu tanggal & nominal (total = sisa): ' + lewat.join(', '), 'error');
+    }
+    if (!rencana.length && !angsur.length) return toast('Belum ada tanggal rencana bayar yang diisi', 'error');
+    pnSimpan.disabled = true;
+    try {
+      const q = new URLSearchParams({ sub: 'kepulangan' });
+      if (WALI_STATE.tahun) q.set('tahun', WALI_STATE.tahun);
+      await API.post('/api/wali?' + q.toString(), { act: 'rencana-semua', rencana, angsur });
+      toast(`Rencana bayar ${rencana.length + angsur.length} tagihan tersimpan`);
+      await waliKepulangan();
+    } catch (e) { toast(e.message, 'error'); pnSimpan.disabled = false; }
+  };
+
   $$('[data-toggle-rencana]', c).forEach(b => b.onclick = () => {
     const id = b.dataset.toggleRencana;
     const f = $('#kk-f-rencana-' + id, c);
@@ -13441,14 +13498,6 @@ async function waliKepulangan() {
     if (fr) fr.hidden = true;
     f.hidden = !f.hidden;
     if (!f.hidden) { pasangInputAngsur(id); updTotalAngsur(id); }
-  });
-  $$('[data-simpan-rencana]', c).forEach(b => b.onclick = async () => {
-    const id = b.dataset.simpanRencana;
-    const v = $(`[data-inp-rencana="${id}"]`, c).value;
-    if (!v) return toast('Pilih tanggal rencana bayar dulu', 'error');
-    b.disabled = true;
-    const ok = await kirim({ act: 'rencana', tagihan_id: id, tanggal: v });
-    if (!ok) b.disabled = false;
   });
   /* baca baris form angsur (tanggal + nominal) & indikator jumlah total vs sisa */
   const barisAngsur = (id) => $$(`[data-tgl-list="${id}"] .kk-angsur-baris`, c).map(row => ({
@@ -13483,21 +13532,6 @@ async function waliKepulangan() {
     }).join('');
     pasangInputAngsur(id);
     updTotalAngsur(id);
-  });
-  $$('[data-simpan-angsur]', c).forEach(b => b.onclick = async () => {
-    const id = b.dataset.simpanAngsur;
-    const baris = barisAngsur(id).filter(x => x.tanggal);
-    if (!baris.length) return toast('Isi tanggal angsuran dulu — klik "Buat Tanggal"', 'error');
-    if (baris.some(x => !(x.nominal > 0))) return toast('Nominal tiap angsuran wajib diisi', 'error');
-    const total = baris.reduce((a, x) => a + x.nominal, 0);
-    const r = belum.find(x => x.id === id);
-    const sisaR = r ? Number(r.sisa) || 0 : 0;
-    if (Math.abs(total - sisaR) > 0.5) {
-      return toast(`Total nominal (${fmt(total)}) harus sama dengan sisa tagihan (${fmt(sisaR)})`, 'error');
-    }
-    b.disabled = true;
-    const ok = await kirim({ act: 'angsur', tagihan_id: id, angsur: baris });
-    if (!ok) b.disabled = false;
   });
   $$('[data-hapus-plan]', c).forEach(b => b.onclick = async () => {
     const id = b.dataset.hapusPlan;

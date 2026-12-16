@@ -1699,6 +1699,12 @@ tbody tr:hover td.rc-belum { background: #fee2e2; }
 /* header & Keterangan tabel pernyataan tidak boleh terpecah ("KETERANG AN") */
 .pn-surat .surat-tbl thead th, .pn-surat .surat-tbl .ket { white-space: nowrap; }
 #pn-cv { display: block; cursor: crosshair; touch-action: none; }
+/* bagian Surat Pernyataan digabung ke dalam kartu Tagihan Belum Lunas (bawah) */
+.pn-blok { border-top: 1.5px dashed var(--border); margin-top: 18px; padding-top: 14px; }
+.pn-blok-judul { margin-bottom: 10px; }
+.pn-blok-judul h3 { font-size: 14.5px; font-weight: 700; margin: 0 0 2px; }
+.pn-blok-judul .muted { font-size: 12px; }
+.kk-form .hint { font-size: 11.5px; color: var(--muted); }
 
 /* ===== Bukti pengeluaran kas — slip gaji per guru (format: No | Keterangan | Vol | Satuan | Total) ===== */
 .bk-no { text-align: center; font-size: 13.5px; margin-top: 2px; }

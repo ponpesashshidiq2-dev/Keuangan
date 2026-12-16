@@ -1468,7 +1468,17 @@ function kepulangan_payload(array $db, array $sW, string $sid): array {
     /* Surat Pernyataan Kesanggupan (diisi wali + tanda tangan) — gambar_url utk pratinjau */
     $recP = kepulangan_cari($db, $sid);
     $pn   = ($recP && is_array($recP['pernyataan'] ?? null)) ? $recP['pernyataan'] : null;
-    if ($pn) { $pn['gambar_url'] = gambar_v((string)($pn['gambar'] ?? '')); }
+    if ($pn) {
+        $pn['gambar_url'] = gambar_v((string)($pn['gambar'] ?? ''));
+        $pn['wa'] = null;
+        $antreW = is_array($db['antre_wa'] ?? null) ? $db['antre_wa'] : [];
+        foreach (array_reverse($antreW) as $itW) {
+            if ((string)($itW['tipe'] ?? '') === 'pernyataan' && (string)($itW['ref'] ?? '') === (string)$sid) {
+                $pn['wa'] = ['status' => (string)($itW['status'] ?? ''), 'selesai' => (string)($itW['selesai'] ?? '')];
+                break;
+            }
+        }
+    }
     return [
         'santri' => [
             'id' => $sid, 'nis' => (string)($sW['nis'] ?? ''), 'nama' => (string)($sW['nama'] ?? ''),
@@ -1667,21 +1677,7 @@ if ($p === 'wali') {
         $tagIdK = (string)($body['tagihan_id'] ?? '');
         $tagK   = $tagIdK !== '' ? find_by_id($db['tagihan'], $tagIdK) : null;
         $perluTagihan = in_array($actK, ['rencana', 'hapus-rencana', 'angsur', 'hapus-angsur'], true);
-        if ($perluTagihan) {
-            if (!$tagK || (string)($tagK['santri_id'] ?? '') !== $sidW) { fail('Tagihan tidak ditemukan', 404); }
-            if (tagihan_sisa($db, $tagK) <= 0) {
-                /* Tagihan Lain dengan saldo kas MINUS tetap boleh direncanakan —
-                   utangnya tampil sbg tagihan belum lunas di kartu walau baris
-                   tagihannya sudah "lunas" (sinkron saldo belum jalan) */
-                $jnG    = find_by_id($db['jenis_tagihan'], (string)($tagK['jenis_id'] ?? ''));
-                $isTlG  = $jnG && ((string)($jnG['key'] ?? '') === 'tagihan_lain'
-                                || strtolower((string)($jnG['nama'] ?? '')) === 'tagihan lain');
-                $saldoG = $isTlG ? saldo_kas_khusus_santri($db, 'Tagihan Lain-lain', $sidW, $namaW) : 0.0;
-                if (!($isTlG && $saldoG < -0.01)) {
-                    fail('Tagihan sudah lunas — tidak perlu rencana/angsur', 400);
-                }
-            }
-        }
+        if ($perluTagihan && (!$tagK || (string)($tagK['santri_id'] ?? '') !== $sidW)) { fail('Tagihan tidak ditemukan', 404); }
 
         $simpan = function () use (&$db, $sidW, &$recK) {
             $recK['diubah'] = date('c');
@@ -1689,27 +1685,35 @@ if ($p === 'wali') {
             db_save($db);
         };
 
-        if ($actK === 'rencana') {
-            $tglK = kepulangan_cek_setelah($db, trim((string)($body['tanggal'] ?? '')), 'Tanggal rencana bayar');
-            $recK['rencana'][$tagIdK] = $tglK;
-            unset($recK['angsur'][$tagIdK]);          // rencana tunggal menggantikan angsur lama
-            $simpan();
-            out(kepulangan_payload($db, $sW, $sidW));
-        }
-        if ($actK === 'hapus-rencana') {
-            if ($recLama) { unset($recK['rencana'][$tagIdK]); $simpan(); }
-            out(kepulangan_payload($db, $sW, $sidW));
-        }
-        if ($actK === 'angsur') {
-            $jnK = find_by_id($db['jenis_tagihan'], (string)($tagK['jenis_id'] ?? ''));
+        /* Tagihan masih boleh direncanakan selama punya sisa — Tagihan Lain dengan saldo
+           kas MINUS tetap boleh (utangnya tampil sbg tagihan belum lunas di kartu walau
+           baris tagihannya sudah "lunas"). Dipakai act tunggal & act=rencana-semua. */
+        $cekTag = function (array $tag) use (&$db, $sidW, $namaW): void {
+            if ((string)($tag['santri_id'] ?? '') !== $sidW) { fail('Tagihan tidak ditemukan', 404); }
+            if (tagihan_sisa($db, $tag) <= 0) {
+                $jnG    = find_by_id($db['jenis_tagihan'], (string)($tag['jenis_id'] ?? ''));
+                $isTlG  = $jnG && ((string)($jnG['key'] ?? '') === 'tagihan_lain'
+                                || strtolower((string)($jnG['nama'] ?? '')) === 'tagihan lain');
+                $saldoG = $isTlG ? saldo_kas_khusus_santri($db, 'Tagihan Lain-lain', $sidW, $namaW) : 0.0;
+                if (!($isTlG && $saldoG < -0.01)) {
+                    fail('Tagihan sudah lunas — tidak perlu rencana/angsur', 400);
+                }
+            }
+        };
+        if ($perluTagihan) { $cekTag($tagK); }
+
+        /* Validasi angsur SATU tagihan → daftar [{tanggal, nominal}] terurut.
+           Body: {angsur:[{tanggal,nominal}]} (baru) ATAU {tanggal:[...]} (lama, nominal dibagi rata) */
+        $validasiAngsur = function (array $tag, array $bodyA) use (&$db): array {
+            $jnK = find_by_id($db['jenis_tagihan'], (string)($tag['jenis_id'] ?? ''));
             if (!kepulangan_boleh_angsur($jnK ? (string)$jnK['nama'] : '')) {
                 fail('Angsur hanya untuk tagihan: Administrasi Awal, Wakaf, Daftar Ulang, Bimbel', 400);
             }
-            $sisaK  = tagihan_sisa($db, $tagK);
+            $sisaK  = tagihan_sisa($db, $tag);
             $barisK = [];
-            if (is_array($body['angsur'] ?? null) && $body['angsur']) {
+            if (is_array($bodyA['angsur'] ?? null) && $bodyA['angsur']) {
                 /* format baru: [{tanggal, nominal}] — jumlah nominal wajib = sisa tagihan */
-                foreach ($body['angsur'] as $iK => $eK) {
+                foreach ($bodyA['angsur'] as $iK => $eK) {
                     if (!is_array($eK)) { fail('Data angsuran tidak valid', 400); }
                     $tgK = trim((string)($eK['tanggal'] ?? ''));
                     $nmK = (float)($eK['nominal'] ?? 0);
@@ -1717,9 +1721,9 @@ if ($p === 'wali') {
                     if ($nmK <= 0) { fail('Nominal angsuran ke-' . ($iK + 1) . ' harus lebih dari 0', 400); }
                     $barisK[] = ['tanggal' => $tgK, 'nominal' => $nmK];
                 }
-            } elseif (is_array($body['tanggal'] ?? null)) {
+            } elseif (is_array($bodyA['tanggal'] ?? null)) {
                 /* format lama: daftar tanggal saja — nominal dibagi rata dari sisa tagihan */
-                $tglsK = array_values(array_unique(array_filter(array_map(function ($x) { return trim((string)$x); }, $body['tanggal']), function ($x) { return $x !== ''; })));
+                $tglsK = array_values(array_unique(array_filter(array_map(function ($x) { return trim((string)$x); }, $bodyA['tanggal']), function ($x) { return $x !== ''; })));
                 $nK = count($tglsK);
                 if ($nK > 36) { fail('Maksimal 36 angsuran', 400); }
                 $perK = $nK > 0 ? $sisaK / $nK : 0.0;
@@ -1744,6 +1748,22 @@ if ($p === 'wali') {
                 fail('Total nominal angsuran (' . rupiah($totalK) . ') harus sama dengan sisa tagihan (' . rupiah($sisaK) . ')', 400);
             }
             usort($barisK, function ($a, $b) { return strcmp($a['tanggal'], $b['tanggal']); });
+            return $barisK;
+        };
+
+        if ($actK === 'rencana') {
+            $tglK = kepulangan_cek_setelah($db, trim((string)($body['tanggal'] ?? '')), 'Tanggal rencana bayar');
+            $recK['rencana'][$tagIdK] = $tglK;
+            unset($recK['angsur'][$tagIdK]);          // rencana tunggal menggantikan angsur lama
+            $simpan();
+            out(kepulangan_payload($db, $sW, $sidW));
+        }
+        if ($actK === 'hapus-rencana') {
+            if ($recLama) { unset($recK['rencana'][$tagIdK]); $simpan(); }
+            out(kepulangan_payload($db, $sW, $sidW));
+        }
+        if ($actK === 'angsur') {
+            $barisK = $validasiAngsur($tagK, $body);
             $recK['angsur'][$tagIdK] = $barisK;
             unset($recK['rencana'][$tagIdK]);          // angsur menggantikan rencana tunggal
             $simpan();
@@ -1751,6 +1771,38 @@ if ($p === 'wali') {
         }
         if ($actK === 'hapus-angsur') {
             if ($recLama) { unset($recK['angsur'][$tagIdK]); $simpan(); }
+            out(kepulangan_payload($db, $sW, $sidW));
+        }
+        /* Simpan rencana bayar SELURUH tagihan dalam SATU permintaan — tombol tunggal
+           "Simpan Semua Rencana Bayar" di portal wali. Gagal validasi satu tagihan
+           membatalkan seluruhnya (fail() keluar sebelum $simpan()). */
+        if ($actK === 'rencana-semua') {
+            $rekAll = is_array($body['rencana'] ?? null) ? $body['rencana'] : [];
+            $angAll = is_array($body['angsur'] ?? null) ? $body['angsur'] : [];
+            if (!$rekAll && !$angAll) { fail('Belum ada rencana bayar yang diisi', 400); }
+            $nAll = 0;
+            foreach ($rekAll as $eK) {
+                if (!is_array($eK)) { fail('Data rencana tidak valid', 400); }
+                $idK2  = trim((string)($eK['id'] ?? ''));
+                $tagK2 = $idK2 !== '' ? find_by_id($db['tagihan'], $idK2) : null;
+                if (!$tagK2) { fail('Tagihan tidak ditemukan', 404); }
+                $cekTag($tagK2);
+                $recK['rencana'][$idK2] = kepulangan_cek_setelah($db, trim((string)($eK['tanggal'] ?? '')), 'Tanggal rencana bayar');
+                unset($recK['angsur'][$idK2]);          // rencana tunggal menggantikan angsur lama
+                $nAll++;
+            }
+            foreach ($angAll as $eK) {
+                if (!is_array($eK)) { fail('Data angsur tidak valid', 400); }
+                $idK2  = trim((string)($eK['id'] ?? ''));
+                $tagK2 = $idK2 !== '' ? find_by_id($db['tagihan'], $idK2) : null;
+                if (!$tagK2) { fail('Tagihan tidak ditemukan', 404); }
+                $cekTag($tagK2);
+                $recK['angsur'][$idK2] = $validasiAngsur($tagK2, ['angsur' => is_array($eK['angsur'] ?? null) ? $eK['angsur'] : []]);
+                unset($recK['rencana'][$idK2]);          // angsur menggantikan rencana tunggal
+                $nAll++;
+            }
+            if (!$nAll) { fail('Belum ada rencana bayar yang diisi', 400); }
+            $simpan();
             out(kepulangan_payload($db, $sW, $sidW));
         }
         if ($actK === 'kesanggupan') {
