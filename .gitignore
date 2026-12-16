@@ -16,6 +16,7 @@ data/gaji/
 assets/img/bukti_transfer_*
 assets/img/bukti_nota_*
 assets/img/ttd_penerima_*
+assets/img/pernyataan_*
 
 # Arsip Google Drive — kunci service account & indeks (RAHASIA: jangan ikut terbit)
 data/gdrive-sa.json

@@ -1456,12 +1456,19 @@ function kepulangan_profil(array $db): array {
         'ttd_mudir'      => gambar_v((string)($p['ttd_mudir'] ?? '')),
         'cap'            => gambar_v((string)($p['cap'] ?? '')),
         'tahun_ajaran'   => (string)($p['tahun_ajaran'] ?? ''),
+        'web'            => (string)($p['web'] ?? ''),
+        'telp'           => (string)($p['telp'] ?? ''),
+        'nama_lembaga'   => (string)($p['nama_lembaga'] ?? ''),
     ];
 }
 
 /** payload portal wali — juga dipakai GET p=kepulangan&sid= utk admin (preview/unduh kartu) */
 function kepulangan_payload(array $db, array $sW, string $sid): array {
     $ev = kepulangan_eval($db, $sid);
+    /* Surat Pernyataan Kesanggupan (diisi wali + tanda tangan) — gambar_url utk pratinjau */
+    $recP = kepulangan_cari($db, $sid);
+    $pn   = ($recP && is_array($recP['pernyataan'] ?? null)) ? $recP['pernyataan'] : null;
+    if ($pn) { $pn['gambar_url'] = gambar_v((string)($pn['gambar'] ?? '')); }
     return [
         'santri' => [
             'id' => $sid, 'nis' => (string)($sW['nis'] ?? ''), 'nama' => (string)($sW['nama'] ?? ''),
@@ -1485,7 +1492,49 @@ function kepulangan_payload(array $db, array $sW, string $sid): array {
         'dibayar_total'      => $ev['dibayar_total'],
         'sisa_total'         => $ev['sisa_total'],
         'diubah'             => $ev['diubah'],
+        'pernyataan'         => $pn,
     ];
+}
+
+/** Simpan gambar base64 (data URI) ke assets/img/ — kembalikan path relatif.
+    Tipe & ekstensi ditentukan dari ISI biner (bukan dari string mime di data URI),
+    supaya SVG/BMP/HEIC yang salah ekstensi tidak ditulis sebagai .png (ikon rusak).
+    Dideklarasikan sebelum blok p=wali (Surat Pernyataan) karena blok handler
+    dieksekusi berurutan — fungsi yang dideklarasikan SETELAH pemanggilan tidak
+    akan terdefinisi saat pemanggilan berjalan. */
+function simpan_gambar(string $dataUri, string $namaFile): string {
+    if ($dataUri === '') { return ''; }
+    $koma = strpos($dataUri, ',');
+    $bin  = base64_decode($koma !== false ? substr($dataUri, $koma + 1) : $dataUri, true);
+    if ($bin === false || $bin === '') { fail('Data gambar tidak valid (bukan base64 yang benar)'); }
+    if (strlen($bin) > 4 * 1024 * 1024) { fail('Ukuran gambar maksimal 4 MB'); }
+
+    $info = @getimagesizefromstring($bin);
+    if ($info === false || empty($info[2])) { fail('File bukan gambar yang valid — pakai PNG, JPG, GIF, WebP, atau BMP (foto HP berformat HEIC/AVIF harus diubah dulu)'); }
+    $extMap = [
+        IMAGETYPE_JPEG => 'jpg', IMAGETYPE_PNG => 'png', IMAGETYPE_GIF => 'gif',
+        IMAGETYPE_WEBP => 'webp', IMAGETYPE_BMP => 'bmp',
+    ];
+    if (defined('IMAGETYPE_AVIF')) { $extMap[IMAGETYPE_AVIF] = 'avif'; }
+    if (!isset($extMap[$info[2]])) { fail('Format gambar tidak didukung — pakai PNG, JPG, GIF, WebP, atau BMP'); }
+    $ext = $extMap[$info[2]];
+
+    $dir = __DIR__ . '/assets/img';
+    if (!is_dir($dir) && !@mkdir($dir, 0775, true) && !is_dir($dir)) { fail('Folder assets/img tidak bisa dibuat'); }
+
+    /* tulis dulu, baru hapus yang lama — kalau tulis gagal logo lama tetap utuh */
+    $path = $dir . '/' . $namaFile . '.' . $ext;
+    $tmp  = $path . '.' . uniqid('', true) . '.tmp';
+    if (@file_put_contents($tmp, $bin) === false) { fail('Gagal menyimpan gambar (folder assets/img tidak bisa ditulis)'); }
+    if (!@rename($tmp, $path)) {
+        if (@copy($tmp, $path) === false) { @unlink($tmp); fail('Gagal menyimpan gambar (folder assets/img tidak bisa ditulis)'); }
+        @unlink($tmp);
+    }
+    foreach (['png', 'jpg', 'gif', 'webp', 'bmp', 'avif'] as $e) {
+        $lama = $dir . '/' . $namaFile . '.' . $e;
+        if ($lama !== $path && is_file($lama)) { @unlink($lama); }
+    }
+    return 'assets/img/' . $namaFile . '.' . $ext;
 }
 
 if ($p === 'wali') {
@@ -1718,6 +1767,66 @@ if ($p === 'wali') {
             if ($recLama) { $recK['kesanggupan'] = null; $simpan(); }
             out(kepulangan_payload($db, $sW, $sidW));
         }
+        /* Surat Pernyataan Kesanggupan — JPG dirender browser (kop + TTD Mudir &
+           Bendahara + stempel + tanda tangan wali), disimpan lalu diantri ke
+           WhatsApp nomor wali (nomor telepon santri) */
+        if ($actK === 'pernyataan') {
+            $namaP   = trim((string)($body['nama'] ?? ''));
+            $alamatP = trim((string)($body['alamat'] ?? ''));
+            if ($namaP === '')   { fail('Nama pembuat pernyataan wajib diisi'); }
+            if ($alamatP === '') { fail('Alamat pembuat pernyataan wajib diisi'); }
+            if (mb_strlen($namaP) > 120)   { fail('Nama pembuat pernyataan maksimal 120 karakter'); }
+            if (mb_strlen($alamatP) > 200) { fail('Alamat pembuat pernyataan maksimal 200 karakter'); }
+
+            $gambarP = (string)($body['gambar'] ?? '');
+            if ($gambarP === '') { fail('Gambar surat pernyataan belum dibuat'); }
+            $pathP = simpan_gambar($gambarP, 'pernyataan_' . $sidW);   // → assets/img/pernyataan_<sid>.jpg
+            if ($pathP === '') { fail('Gambar surat pernyataan tidak valid'); }
+            gd_simpan_lokal($pathP, $db);
+
+            $hpP = wa_format_hp((string)($sW['no_wa'] ?? ''));
+            if ($hpP === '') { fail('Nomor WhatsApp wali belum terdaftar pada data santri — hubungi pengurus pesantren', 400); }
+
+            $pesanP = trim((string)($body['pesan'] ?? ''));
+            if ($pesanP === '') {
+                $awalP = "Assalamualaikum.\n\n"
+                       . "Yth. Bapak/Ibu Wali Ananda {nama}\n\n"
+                       . "Terlampir Surat Pernyataan Kesanggupan Menyelesaikan Biaya Pendidikan atas nama {santri} beserta rencana pembayarannya.\n\n"
+                       . "Wassalamu'alaikum warahmatullahi wabarakatuh.\n"
+                       . "- {pesantren}";
+                $pesanP = fmt_pesan_dari($db['pengaturan'], 'fmt_pernyataan', $awalP, [
+                    'nama'      => str_replace(["\r", "\n"], ' ', $namaW),
+                    'santri'    => $namaW,
+                    'pesantren' => (string)($db['pengaturan']['nama_pesantren'] ?? ''),
+                ]);
+            }
+
+            $itemP = [
+                'id'        => uid($db, 'antre'),
+                'tipe'      => 'pernyataan',
+                'ref'       => $sidW,
+                'no_bkm'    => '',
+                'nama'      => $namaW,
+                'no_hp'     => $hpP,
+                'pesan'     => $pesanP,
+                'gambar'    => basename($pathP),
+                'status'    => 'antre',
+                'percobaan' => 0,
+                'dibuat'    => date('c'),
+            ];
+            $db['antre_wa'][] = $itemP;
+            wa_log($db, 'dibuat', $itemP, 'Surat pernyataan ' . $namaW);
+
+            $recK['pernyataan'] = [
+                'nama'   => $namaP,
+                'alamat' => $alamatP,
+                'gambar' => $pathP,
+                'no_hp'  => $hpP,
+                'dibuat' => date('c'),
+            ];
+            $simpan();
+            out(kepulangan_payload($db, $sW, $sidW));
+        }
         fail('Aksi tidak dikenal', 400);
     }
 
@@ -1891,44 +2000,6 @@ if ($p === 'kepulangan') {
 /* =========================================================
  * PENGATURAN
  * ========================================================= */
-/** Simpan gambar base64 (data URI) ke assets/img/ — kembalikan path relatif.
-    Tipe & ekstensi ditentukan dari ISI biner (bukan dari string mime di data URI),
-    supaya SVG/BMP/HEIC yang salah ekstensi tidak ditulis sebagai .png (ikon rusak). */
-function simpan_gambar(string $dataUri, string $namaFile): string {
-    if ($dataUri === '') { return ''; }
-    $koma = strpos($dataUri, ',');
-    $bin  = base64_decode($koma !== false ? substr($dataUri, $koma + 1) : $dataUri, true);
-    if ($bin === false || $bin === '') { fail('Data gambar tidak valid (bukan base64 yang benar)'); }
-    if (strlen($bin) > 4 * 1024 * 1024) { fail('Ukuran gambar maksimal 4 MB'); }
-
-    $info = @getimagesizefromstring($bin);
-    if ($info === false || empty($info[2])) { fail('File bukan gambar yang valid — pakai PNG, JPG, GIF, WebP, atau BMP (foto HP berformat HEIC/AVIF harus diubah dulu)'); }
-    $extMap = [
-        IMAGETYPE_JPEG => 'jpg', IMAGETYPE_PNG => 'png', IMAGETYPE_GIF => 'gif',
-        IMAGETYPE_WEBP => 'webp', IMAGETYPE_BMP => 'bmp',
-    ];
-    if (defined('IMAGETYPE_AVIF')) { $extMap[IMAGETYPE_AVIF] = 'avif'; }
-    if (!isset($extMap[$info[2]])) { fail('Format gambar tidak didukung — pakai PNG, JPG, GIF, WebP, atau BMP'); }
-    $ext = $extMap[$info[2]];
-
-    $dir = __DIR__ . '/assets/img';
-    if (!is_dir($dir) && !@mkdir($dir, 0775, true) && !is_dir($dir)) { fail('Folder assets/img tidak bisa dibuat'); }
-
-    /* tulis dulu, baru hapus yang lama — kalau tulis gagal logo lama tetap utuh */
-    $path = $dir . '/' . $namaFile . '.' . $ext;
-    $tmp  = $path . '.' . uniqid('', true) . '.tmp';
-    if (@file_put_contents($tmp, $bin) === false) { fail('Gagal menyimpan gambar (folder assets/img tidak bisa ditulis)'); }
-    if (!@rename($tmp, $path)) {
-        if (@copy($tmp, $path) === false) { @unlink($tmp); fail('Gagal menyimpan gambar (folder assets/img tidak bisa ditulis)'); }
-        @unlink($tmp);
-    }
-    foreach (['png', 'jpg', 'gif', 'webp', 'bmp', 'avif'] as $e) {
-        $lama = $dir . '/' . $namaFile . '.' . $e;
-        if ($lama !== $path && is_file($lama)) { @unlink($lama); }
-    }
-    return 'assets/img/' . $namaFile . '.' . $ext;
-}
-
 /** Simpan bukti jurnal (foto transfer / foto nota / tanda tangan penerima) — nama file mengikuti nomor voucher */
 function bukti_simpan(string $dataUri, string $prefix, string $nomor): string {
     if ($dataUri === '') { return ''; }
@@ -5519,6 +5590,16 @@ function surat_file(string $nomor): string {
     $safe = preg_replace('/[^A-Za-z0-9_-]/', '_', $nomor);
     return surat_dir() . '/' . $safe . '.jpg';
 }
+/** Gambar Surat Pernyataan Kesanggupan (hasil render browser, disimpan simpan_gambar
+ *  → assets/img/pernyataan_<sid>.<ekstensi>) — dipakai bot WA (act=gambar tipe=pernyataan) */
+function pernyataan_file(string $sid): string {
+    $safe = preg_replace('/[^A-Za-z0-9_-]/', '_', $sid);
+    foreach (['jpg', 'jpeg', 'png', 'webp'] as $e) {
+        $p = __DIR__ . '/assets/img/pernyataan_' . $safe . '.' . $e;
+        if (is_file($p)) { return $p; }
+    }
+    return __DIR__ . '/assets/img/pernyataan_' . $safe . '.jpg';
+}
 /** Token rahasia utk bot WA Web — dibuat otomatis saat pertama diminta */
 function wa_token(array &$db): string {
     $t = (string)($db['pengaturan']['wa_token'] ?? '');
@@ -6661,6 +6742,7 @@ if ($p === 'kwitansi') {
         if ($ref === '') { $ref = (string)($_GET['no_bkm'] ?? ''); }   // kompatibel URL lama
         if ($tipe === 'surat') { $f = surat_file($ref);  $relG = 'data/surat/' . basename($f); }
         elseif ($tipe === 'gaji') { $f = gaji_file($ref); $relG = 'data/gaji/' . basename($f); }
+        elseif ($tipe === 'pernyataan') { $f = pernyataan_file($ref); $relG = 'assets/img/' . basename($f); }
         else { $f = kwitansi_file($ref);                  $relG = 'data/kwitansi/' . basename($f); }
         if (!is_file($f)) { gd_unduh($relG, gd_setelan($db)); }   // file lokal sudah dipangkas → ambil dari Drive
         if (!is_file($f)) { fail('Gambar ' . ($tipe === 'kwitansi' ? 'kwitansi' : $tipe) . ' tidak ditemukan', 404); }

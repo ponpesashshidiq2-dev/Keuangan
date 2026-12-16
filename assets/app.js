@@ -11263,7 +11263,7 @@ async function pageKwitansi() {
   /* --- riwayat --- */
   const muatRiwayat = async () => {
     const box = $('#k-riwayat-body');
-    const dTipe = { surat: 'Surat', akun: 'Akun', rekap: 'Rekap', gaji: 'Slip gaji', kas: 'Info kas', tes: 'Tes kirim', kwitansi: 'Kwitansi' };
+    const dTipe = { surat: 'Surat', akun: 'Akun', rekap: 'Rekap', gaji: 'Slip gaji', kas: 'Info kas', tes: 'Tes kirim', kwitansi: 'Kwitansi', pernyataan: 'Pernyataan' };
     try {
       const r = await API.get('/api/kwitansi?act=riwayat');
       const rl = Array.isArray(r.list) ? r.list : [];
@@ -13071,6 +13071,7 @@ function kartuKepulanganHTML(d) {
       <tbody>${baris}</tbody>
     </table>` : `<div class="kk-lunas-notice">✔ SELURUH TAGIHAN SUDAH LUNAS</div>`}
     ${d.kesanggupan ? `<div class="kk-kes"><strong>Surat Kesanggupan</strong> — batas ${tglPanjang(d.kesanggupan.batas)}${d.kesanggupan.catatan ? `<br>${esc(d.kesanggupan.catatan)}` : ''}</div>` : ''}
+    ${d.pernyataan ? `<div class="kk-kes"><strong>✍️ Surat Pernyataan</strong> — ${esc(d.pernyataan.nama || '')}, dibuat ${esc(tglLabel(String(d.pernyataan.dibuat || '').slice(0, 10)))} · <a href="${esc(d.pernyataan.gambar_url || '')}" target="_blank" rel="noopener">lihat surat</a></div>` : ''}
     <div class="kk-ttd">
       <div class="kk-ttd-kiri">
         <span class="kk-ttd-kecil">Mengetahui,</span>
@@ -13165,6 +13166,119 @@ function waliBarisKepulangan(r) {
   </div>`;
 }
 
+/* Surat Pernyataan Kesanggupan Menyelesaikan Biaya Pendidikan — dirender di
+   portal wali lalu diubah jadi JPG oleh domJPG() & dikirim ke WhatsApp wali.
+   Kop, TTD Mudir/Bendahara dan stempel diambil dari Pengaturan (profil);
+   tanda tangan pembuat digambar wali di canvas (isi.ttd = data URL PNG). */
+function pernyataanSuratHTML(d, isi) {
+  const p = d.profil || {}, s = d.santri || {};
+  const nama   = (isi && isi.nama)   || '';
+  const alamat = (isi && isi.alamat) || '';
+  const ttd    = (isi && isi.ttd)    || '';
+  const belum  = (d.tagihan || []).filter(r => (r.sisa || 0) > 0);
+  let total = 0;
+  const baris = belum.map((r, i) => {
+    const sisa = Number(r.sisa) || 0;
+    total += sisa;
+    const per  = r.per_angsur || [];
+    const vol  = per.length;
+    const noms = per.map(x => Number(x.nominal) || 0).filter(n => n > 0);
+    const seragam = noms.length > 0 && noms.every(n => Math.abs(n - noms[0]) < 1);
+    const ket = r.rencana ? 'Bayar tunggal' : vol ? 'Angsur ' + vol + '\u00d7' : 'Belum ada rencana';
+    return `
+            <tr>
+              <td class="num">${i + 1}</td>
+              <td>${esc(r.label)}</td>
+              <td class="num">Rp ${angkaKw(sisa)}</td>
+              <td class="num">${vol || ''}</td>
+              <td class="num">${vol ? (seragam ? 'Rp ' + angkaKw(noms[0]) : 'beragam') : ''}</td>
+              <td class="num">${r.rencana ? 'Rp ' + angkaKw(sisa) : ''}</td>
+              <td class="num">${r.rencana ? esc(tglLabel(r.rencana)) : ''}</td>
+              <td class="ket">${esc(ket)}</td>
+            </tr>`;
+  }).join('');
+
+  return `
+    <article class="surat pn-surat" id="pn-body">
+      <header class="surat-kop">
+        <div class="surat-kop-logo">${p.logo ? `<img src="${esc(p.logo)}" alt="Logo">` : esc((p.logo_teks || 'PP').toUpperCase().slice(0, 3))}</div>
+        <div class="surat-kop-txt">
+          <h2>${esc(p.nama_pesantren || 'Pesantren')}</h2>
+          <p class="surat-lembaga">${esc(p.nama_lembaga || 'LEMBAGA SOSIAL, PENDIDIKAN DAN DAKWAH')}</p>
+          <p>${p.alamat ? 'Sekretariat: ' + esc(p.alamat) : ''}</p>
+          <p>${[p.web ? 'Web: ' + esc(p.web) : '', p.telp ? 'Telp/Hp: ' + esc(p.telp) : ''].filter(Boolean).join('. ')}</p>
+        </div>
+        <div class="surat-kop-spasi" aria-hidden="true"></div>
+      </header>
+
+      <p class="pn-judul">Surat Pernyataan Kesanggupan<br>Menyelesaikan Biaya Pendidikan</p>
+      <p class="pn-bismillah">بِسْمِ اللّٰهِ الرَّحْمٰنِ الرَّحِيْمِ</p>
+
+      <div class="surat-isi">
+        <p>Yang Bertanda tangan di bawah ini:</p>
+        <div class="pn-baris"><span class="pn-k">Nama</span><span class="pn-c">:</span><span class="pn-v">${esc(nama)}</span></div>
+        <div class="pn-baris"><span class="pn-k">Alamat</span><span class="pn-c">:</span><span class="pn-v">${esc(alamat)}</span></div>
+
+        <p style="margin-top:16px">Orang Tua/ Wali dari Santri:</p>
+        <div class="pn-baris"><span class="pn-k">Nama</span><span class="pn-c">:</span><span class="pn-v">${esc(s.nama || '')}</span></div>
+        <div class="pn-baris"><span class="pn-k">No</span><span class="pn-c">:</span><span class="pn-v">${esc(s.nis || '')}</span></div>
+
+        <p style="margin-top:16px">Dengan ini menyatakan sanggup untuk menyelesaikan seluruh biaya pendidikan di ${esc(p.nama_pesantren || 'pondok pesantren ini')} sebesar <strong>Rp ${angkaKw(total)}</strong> sesuai rincian pembayaran berikut:</p>
+
+        ${baris ? `
+        <table class="surat-tbl">
+          <thead>
+            <tr>
+              <th rowspan="2">No</th>
+              <th rowspan="2">Jenis Pembayaran</th>
+              <th rowspan="2">Jumlah</th>
+              <th colspan="2">Angsur setiap bulan</th>
+              <th colspan="2">Kontan</th>
+              <th rowspan="2">Keterangan</th>
+            </tr>
+            <tr>
+              <th>Vol</th><th>@ Nominal</th><th>Jumlah</th><th>Tanggal</th>
+            </tr>
+          </thead>
+          <tbody>${baris}</tbody>
+          <tfoot>
+            <tr>
+              <td colspan="2" class="tot-label">Total</td>
+              <td class="num tot-nilai">Rp ${angkaKw(total)}</td>
+              <td colspan="5"></td>
+            </tr>
+          </tfoot>
+        </table>` : `<p class="surat-kosong">Tidak ada tagihan yang belum lunas untuk santri ini.</p>`}
+
+        <p>Demikian Surat Pernyataan Kesediaan ini saya buat dalam keadaan sadar tanpa tekanan dari pihak manapun.</p>
+      </div>
+
+      <footer class="pn-ttd">
+        <div class="pn-ttd-kiri">
+          <div class="pn-mengetahui">Mengetahui</div>
+          <div class="pn-kol2">
+            <div class="pn-kol">
+              <div class="st-jab">Mudir</div>
+              <div class="st-ttd-ruang st-ttd-cap">${p.cap ? `<img class="st-cap" src="${esc(p.cap)}" alt="Cap Pesantren">` : ''}${p.ttd_mudir ? `<img src="${esc(p.ttd_mudir)}" alt="TTD Mudir">` : ''}</div>
+              <div class="st-nama">${esc(p.mudir || '-')}</div>
+            </div>
+            <div class="pn-kol">
+              <div class="st-jab">Bendahara</div>
+              <div class="st-ttd-ruang st-ttd-cap">${p.cap ? `<img class="st-cap" src="${esc(p.cap)}" alt="Cap Pesantren">` : ''}${p.ttd_bendahara ? `<img src="${esc(p.ttd_bendahara)}" alt="TTD Bendahara">` : ''}</div>
+              <div class="st-nama">${esc(p.bendahara || '-')}</div>
+            </div>
+          </div>
+        </div>
+        <div class="pn-ttd-kanan">
+          <div class="st-tgl">${esc(p.kota || 'Ngawen')}, ${esc(tglPanjang(d.hari_ini))}</div>
+          <div class="st-kecil">yang membuat Pernyataan</div>
+          <div class="st-ttd-ruang">${ttd ? `<img src="${esc(ttd)}" alt="Tanda Tangan">` : ''}</div>
+          <div class="st-nama">${esc(nama)}</div>
+        </div>
+      </footer>
+    </article>`;
+}
+
 /* ---------------- Kartu Kepulangan (portal wali) ---------------- */
 async function waliKepulangan() {
   waliMuat();
@@ -13175,6 +13289,11 @@ async function waliKepulangan() {
   const rows = belum.map(waliBarisKepulangan).join('');
   const statusTeks = d.lunas ? 'Lunas' : d.terkunci ? 'Terkunci' : d.siap ? 'Rencana Lengkap' : 'Belum Lengkap';
   const statusCls  = d.lunas || d.siap ? 'hijau' : 'merah';
+  /* isian terakhir Surat Pernyataan (dipakai ulang saat kirim ulang) */
+  const pnAwal = {
+    nama:   (d.pernyataan && d.pernyataan.nama)   || '',
+    alamat: (d.pernyataan && d.pernyataan.alamat) || '',
+  };
 
   c.innerHTML = `
     <div class="wali-total">
@@ -13199,6 +13318,32 @@ async function waliKepulangan() {
       <div class="card-head"><div><h3>🧾 Tagihan Belum Lunas</h3>
         <span class="muted">${belum.length} tagihan · ${fmt(d.sisa_total)} — rencana bayar wajib setelah tanggal kepulangan</span></div></div>
       <div class="card-pad"><div class="wali-rows">${rows}</div></div>
+    </div>
+
+    <div class="card">
+      <div class="card-head"><div><h3>✍️ Surat Pernyataan Kesanggupan</h3>
+        <span class="muted">Tanda tangan Mudir, Bendahara &amp; stempel tercetak otomatis — surat dikirim ke WhatsApp wali</span></div></div>
+      <div class="card-pad">
+        <div class="form-grid">
+          <div class="field full"><label for="pn-nama">Nama Pembuat Pernyataan</label>
+            <input id="pn-nama" maxlength="120" placeholder="Nama orang tua / wali" value="${esc(pnAwal.nama)}"></div>
+          <div class="field full"><label for="pn-alamat">Alamat Pembuat Pernyataan</label>
+            <textarea id="pn-alamat" rows="2" maxlength="200" placeholder="Alamat lengkap">${esc(pnAwal.alamat)}</textarea></div>
+          <div class="field full"><label>Tanda Tangan</label>
+            <div class="tt-box"><canvas id="pn-cv"></canvas></div>
+            <div class="flex" style="gap:8px;margin-top:6px;align-items:center;flex-wrap:wrap">
+              <button class="btn btn-sm" id="pn-hapus">🗑 Hapus</button>
+              <span class="hint">Gambar tanda tangan dengan jari atau mouse di kotak putih.</span>
+            </div></div>
+        </div>
+
+        <div id="pn-preview" class="pn-gulir" style="margin-top:14px"></div>
+
+        <button class="btn btn-primary btn-block" id="pn-kirim" style="margin-top:12px">📄 Buat Surat &amp; Kirim ke WhatsApp</button>
+        <p class="hint" style="margin-top:8px">${d.pernyataan
+          ? `✅ Surat terakhir dibuat ${esc(tglLabel(String(d.pernyataan.dibuat || '').slice(0, 10)))} — <a href="${esc(d.pernyataan.gambar_url || '')}" target="_blank" rel="noopener">lihat gambar surat</a>`
+          : `Surat akan dikirim ke nomor WhatsApp wali${d.santri.no_wa ? ' ' + esc(d.santri.no_wa) : ''}.`}</p>
+      </div>
     </div>` : ''}`;
 
   const kirim = async (body) => {
@@ -13216,6 +13361,71 @@ async function waliKepulangan() {
   if (uB) uB.onclick = async () => { uB.disabled = true; try { await kkUnduh(d.santri.nis); } catch (e) { toast(e.message, 'error'); } finally { uB.disabled = false; } };
   const cB = $('#kk-cetak', c);
   if (cB) cB.onclick = async () => { cB.disabled = true; try { await kkCetak(); } catch (e) { toast(e.message, 'error'); } finally { cB.disabled = false; } };
+
+  /* ---------- Surat Pernyataan Kesanggupan (pratinjau + kirim WhatsApp) ---------- */
+  const pnBox = $('#pn-preview', c);
+  const pnState = { nama: pnAwal.nama, alamat: pnAwal.alamat, ttd: '' };
+  const pnRender = () => { if (pnBox) pnBox.innerHTML = pernyataanSuratHTML(d, pnState); };
+  if (pnBox) pnRender();
+  const pnNama = $('#pn-nama', c), pnAlamat = $('#pn-alamat', c);
+  if (pnNama)   pnNama.oninput   = () => { pnState.nama = pnNama.value; pnRender(); };
+  if (pnAlamat) pnAlamat.oninput = () => { pnState.alamat = pnAlamat.value; pnRender(); };
+
+  const pnCv = $('#pn-cv', c);
+  if (pnCv) {
+    const W = 560, H = 170, dpr = window.devicePixelRatio || 1;
+    pnCv.width = W * dpr; pnCv.height = H * dpr;
+    pnCv.style.width = '100%'; pnCv.style.height = 'auto'; pnCv.style.touchAction = 'none';
+    const g = pnCv.getContext('2d');
+    g.scale(dpr, dpr);
+    g.lineWidth = 3; g.lineCap = 'round'; g.lineJoin = 'round'; g.strokeStyle = '#0f172a';
+    let menggambar = false, last = null;
+    const posisi = (e) => {
+      const r = pnCv.getBoundingClientRect();
+      return { x: (e.clientX - r.left) * (W / r.width), y: (e.clientY - r.top) * (H / r.height) };
+    };
+    const adaGoresan = () => {
+      try {
+        const dd = g.getImageData(0, 0, pnCv.width, pnCv.height).data;
+        for (let i = 3; i < dd.length; i += 4) { if (dd[i] > 0) return true; }
+      } catch (e) { return true; }
+      return false;
+    };
+    const pnSimpanTtd = () => { pnState.ttd = adaGoresan() ? pnCv.toDataURL('image/png') : ''; pnRender(); };
+    pnCv.addEventListener('pointerdown', (e) => { menggambar = true; last = posisi(e); pnCv.setPointerCapture(e.pointerId); e.preventDefault(); });
+    pnCv.addEventListener('pointermove', (e) => {
+      if (!menggambar) return;
+      const p = posisi(e);
+      g.beginPath(); g.moveTo(last.x, last.y); g.lineTo(p.x, p.y); g.stroke();
+      last = p; e.preventDefault();
+    });
+    ['pointerup', 'pointercancel', 'pointerleave'].forEach(ev => pnCv.addEventListener(ev, () => {
+      if (!menggambar) return;
+      menggambar = false;
+      pnSimpanTtd();
+    }));
+    const pnHapus = $('#pn-hapus', c);
+    if (pnHapus) pnHapus.onclick = () => { g.clearRect(0, 0, W, H); pnSimpanTtd(); };
+  }
+
+  const pnKirim = $('#pn-kirim', c);
+  if (pnKirim) pnKirim.onclick = async () => {
+    const nama   = String(pnState.nama   || '').trim();
+    const alamat = String(pnState.alamat || '').trim();
+    if (!nama)   return toast('Isi nama pembuat pernyataan', 'error');
+    if (!alamat) return toast('Isi alamat pembuat pernyataan', 'error');
+    if (!pnState.ttd) return toast('Gambar tanda tangan dulu di kotak putih', 'error');
+    pnKirim.disabled = true;
+    try {
+      pnRender();
+      const jpg = await domJPG('pn-body', 'Surat Pernyataan');
+      const q = new URLSearchParams({ sub: 'kepulangan' });
+      if (WALI_STATE.tahun) q.set('tahun', WALI_STATE.tahun);
+      await API.post('/api/wali?' + q.toString(), { act: 'pernyataan', nama, alamat, ttd: pnState.ttd, gambar: jpg });
+      toast('Surat pernyataan dikirim ke WhatsApp wali');
+      waliKepulangan();
+    } catch (e) { toast(e.message, 'error'); pnKirim.disabled = false; }
+  };
 
   $$('[data-toggle-rencana]', c).forEach(b => b.onclick = () => {
     const id = b.dataset.toggleRencana;
