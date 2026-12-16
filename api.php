@@ -1418,9 +1418,13 @@ function kepulangan_eval(array $db, string $sid): array {
     });
 
     $rencanaOk = true;
+    $blokTl    = false;
+    $blokLain  = false;
     foreach ($rows as $r) {
-        if ($r['sisa'] <= 0 || $r['id'] === '') { continue; }   // baris sintetis TL tanpa id — tanpa rencana
-        if (!$r['rencana'] && !$r['angsur']) { $rencanaOk = false; break; }
+        if ($r['sisa'] <= 0) { continue; }
+        if ($r['rencana'] || $r['angsur']) { continue; }
+        $rencanaOk = false;
+        if ($r['id'] === '') { $blokTl = true; } else { $blokLain = true; }
     }
     $terkunci = !$lunas && $tg !== '' && $hariIni > $tg;
     $siap     = $lunas || $rencanaOk || $kes !== null;
@@ -1428,8 +1432,12 @@ function kepulangan_eval(array $db, string $sid): array {
 
     if ($lunas)        { $alasan = 'Tagihan sudah lunas — kartu bisa diunduh'; }
     elseif ($terkunci) { $alasan = 'Lewat tanggal kepulangan — tagihan belum lunas, kartu terkunci sampai lunas'; }
-    elseif (!$siap)    { $alasan = 'Lengkapi rencana bayar / angsur dulu'; }
-    else               { $alasan = 'Rencana bayar lengkap — kartu siap diunduh'; }
+    elseif (!$siap) {
+        if ($blokTl && $blokLain)      { $alasan = 'Lunasi Tagihan Lain-lain & lengkapi rencana bayar / angsur lain'; }
+        elseif ($blokTl)               { $alasan = 'Tagihan Lain-lain belum lunas — bayar dulu atau ajukan surat kesanggupan'; }
+        else                           { $alasan = 'Lengkapi rencana bayar / angsur dulu'; }
+    }
+    else               { $alasan = $kes !== null ? 'Surat kesanggupan terlampir — kartu siap diunduh' : 'Rencana bayar lengkap — kartu siap diunduh'; }
 
     return [
         'tanggal_kepulangan' => $tg, 'hari_ini' => $hariIni,
