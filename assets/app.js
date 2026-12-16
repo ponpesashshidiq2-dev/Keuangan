@@ -13264,7 +13264,7 @@ function pernyataanSuratHTML(d, isi) {
             </div>
             <div class="pn-kol">
               <div class="st-jab">Bendahara</div>
-              <div class="st-ttd-ruang st-ttd-cap">${p.cap ? `<img class="st-cap" src="${esc(p.cap)}" alt="Cap Pesantren">` : ''}${p.ttd_bendahara ? `<img src="${esc(p.ttd_bendahara)}" alt="TTD Bendahara">` : ''}</div>
+              <div class="st-ttd-ruang">${p.ttd_bendahara ? `<img src="${esc(p.ttd_bendahara)}" alt="TTD Bendahara">` : ''}</div>
               <div class="st-nama">${esc(p.bendahara || '-')}</div>
             </div>
           </div>
