@@ -1225,8 +1225,8 @@ function keranjangHapus() { try { localStorage.removeItem(KER_KEY); } catch (e) 
 function waWaliAktif() { try { return localStorage.getItem(WA_WALI_KEY) !== '0'; } catch (e) { return true; } }
 function waWaliSimpan(v) { try { localStorage.setItem(WA_WALI_KEY, v ? '1' : '0'); } catch (e) {} }
 
-/* ---------- template pesan otomatis (Pengaturan → WhatsApp) ----------
-   Kunci pengaturan: fmt_kwitansi / fmt_kas / fmt_rekap / fmt_surat — kosong = bawaan.
+/* ---------- template pesan otomatis (Pengaturan → WhatsApp / Akun Login) ----------
+   Kunci pengaturan: fmt_kwitansi / fmt_kas / fmt_rekap / fmt_surat / fmt_akun — kosong = bawaan.
    fmtPesan: ganti {kunci} dgn nilai map; nilai null menghapus baris placeholder
    (dipakai bagian opsional, mis. {total} rekap saat semua tagihan lunas). */
 const pad11 = (t) => t + ' '.repeat(Math.max(0, 11 - t.length));
@@ -1274,6 +1274,24 @@ const FMT_DEFAULT = {
     '',
     "Wassalamu'alaikum warahmatullahi wabarakatuh.",
     '- {pesantren}'
+  ].join('\n'),
+  /* teks kirim username & kata sandi akun wali — disimpan di Pengaturan → Akun Login */
+  akun: [
+    "Assalamu'alaikum warahmatullahi wabarakatuh.",
+    '',
+    'Yth. Bapak/Ibu Wali{santri}',
+    '',
+    'Akun Portal Wali sudah dibuat:',
+    '',
+    'Nama pengguna : {username}',
+    'Kata sandi    : {sandi}',
+    '',
+    'Silakan masuk di:',
+    '{url}',
+    '',
+    'Setelah masuk, mohon ganti kata sandi Anda melalui menu Akun.',
+    'Agar lebih mudah dibuka dari HP, pasang aplikasinya: buka menu Akun lalu pilih "Instal Aplikasi".',
+    'Terima kasih.'
   ].join('\n')
 };
 function fmtPesan(tpl, map) {
@@ -12290,9 +12308,12 @@ async function pageAkun() {
   if (!box) return;
   box.innerHTML = `<div class="card card-pad muted">Memuat daftar akun…</div>`;
   let d;
+  /* pengaturan ikut dimuat — teks pesan kirim username & kata sandi (fmt_akun) */
+  const setJanji = API.get('/api/pengaturan').catch(() => ({}));
   try { d = await API.get('/api/pengguna'); }
   catch (e) { box.innerHTML = `<div class="card card-pad">⚠ ${esc(e.message)}</div>`; return; }
   if (!box.isConnected) return;   /* sudah pindah halaman selesai memuat */
+  const setAkun = await setJanji || {};
 
   const list = d.list || [];
   const admin = list.find(x => x.peran === 'admin' && x.username === SESI.username) || list.find(x => x.peran === 'admin');
@@ -12363,6 +12384,18 @@ async function pageAkun() {
           </div>
         </div>
 
+        <details style="margin-top:16px">
+          <summary style="cursor:pointer;font-weight:600">✏️ Ubah Teks Kirim Username &amp; Kata Sandi</summary>
+          <p class="hint" style="margin:8px 0 8px">Teks pesan yang dikirim ke WhatsApp wali saat menekan tombol 📤 pada tabel, <strong>Daftar Login Wali</strong> atau <strong>Kirim Sandi Semua Wali</strong>.
+            Kosongkan kolom = memakai <strong>format bawaan</strong>. Tulis <code>{placeholder}</code> untuk menyisipkan data akun; baris yang hanya berisi placeholder kosong otomatis dihapus.</p>
+          <textarea id="fmt-akun" rows="14" style="width:100%;font-family:monospace;font-size:12.5px" placeholder="${esc(FMT_DEFAULT.akun)}">${esc(setAkun.fmt_akun || '')}</textarea>
+          <span class="hint">Placeholder: <code>{username}</code> (nama pengguna) <code>{sandi}</code> (kata sandi) <code>{url}</code> (tautan masuk portal) <code>{santri}</code> (" dari Nama Santri (Kelas)", kosong bila tidak ada) <code>{kelas}</code> <code>{pesantren}</code></span>
+          <div class="flex" style="gap:8px;margin-top:10px;flex-wrap:wrap">
+            <button class="btn btn-primary" id="fmt-akun-simpan">💾 Simpan Teks</button>
+            <button class="btn" id="fmt-akun-reset" title="Kosongkan kolom lalu simpan (kembali ke format bawaan)">↩️ Kembalikan ke Format Bawaan</button>
+          </div>
+        </details>
+
         <div class="table-wrap" style="margin-top:16px">
           <table>
             <thead><tr><th class="no-print" style="width:36px"><input type="checkbox" id="a-pilih-semua" title="Tandai semua akun wali"></th><th>Akun Wali</th><th>Santri</th><th>Kata Sandi</th><th>Status</th><th class="no-print" style="text-align:right">Aksi</th></tr></thead>
@@ -12403,6 +12436,30 @@ async function pageAkun() {
   $('#a-tambah-upj').onclick = () => formAkunUpj(null, list, () => pageAkun());
   $('#a-daftar-wali').onclick = () => daftarLoginWali(list, () => pageAkun());
   $('#a-kirim-wali').onclick = () => kirimSandiWali('', '', () => pageAkun());
+
+  /* --- ubah teks pesan kirim username & kata sandi (pengaturan.fmt_akun) --- */
+  const fmtAkunBody = () => ({ fmt_akun: String(($('#fmt-akun') || {}).value || '') });
+  const fmtAkunSimpan = $('#fmt-akun-simpan');
+  if (fmtAkunSimpan) fmtAkunSimpan.onclick = async () => {
+    fmtAkunSimpan.disabled = true;
+    try {
+      await API.put('/api/pengaturan', fmtAkunBody());
+      toast('Teks kirim username & kata sandi tersimpan');
+    } catch (e) { toast(e.message, 'error'); }
+    finally { if (fmtAkunSimpan.isConnected) fmtAkunSimpan.disabled = false; }
+  };
+  const fmtAkunReset = $('#fmt-akun-reset');
+  if (fmtAkunReset) fmtAkunReset.onclick = async () => {
+    if (!confirm('Kembalikan teks kirim username & kata sandi ke format bawaan?')) return;
+    const el = $('#fmt-akun');
+    if (el) el.value = '';
+    fmtAkunReset.disabled = true;
+    try {
+      await API.put('/api/pengaturan', fmtAkunBody());
+      toast('Teks kirim username & kata sandi kembali ke format bawaan');
+    } catch (e) { toast(e.message, 'error'); }
+    finally { if (fmtAkunReset.isConnected) fmtAkunReset.disabled = false; }
+  };
 
   /* --- tandai (checkbox) + hapus massal akun wali yang dipilih --- */
   const sinkronPilih = () => {

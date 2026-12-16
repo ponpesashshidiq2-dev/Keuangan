@@ -666,24 +666,33 @@ function app_url(): string {
     return ($https ? 'https' : 'http') . '://' . (string)($_SERVER['HTTP_HOST'] ?? 'localhost') . $dir . '/';
 }
 
-/** Isi pesan WhatsApp kredensial akun wali (nama pengguna + kata sandi + tautan masuk) */
-function wa_pesan_akun(string $url, string $user, string $sandi, string $namaSantri, string $kelas): string {
-    return implode("\n", [
-        "Assalamu'alaikum warahmatullahi wabarakatuh.",
-        '',
-        'Yth. Bapak/Ibu Wali' . ($namaSantri !== '' ? ' dari ' . $namaSantri . ($kelas !== '' ? ' (' . $kelas . ')' : '') : ''),
-        '',
-        'Akun Portal Wali sudah dibuat:',
-        '',
-        'Nama pengguna : ' . $user,
-        'Kata sandi    : ' . $sandi,
-        '',
-        'Silakan masuk di:',
-        $url,
-        '',
-        'Setelah masuk, mohon ganti kata sandi Anda melalui menu Akun.',
-        'Agar lebih mudah dibuka dari HP, pasang aplikasinya: buka menu Akun lalu pilih "Instal Aplikasi".',
-        'Terima kasih.',
+/** Isi pesan WhatsApp kredensial akun wali (nama pengguna + kata sandi + tautan masuk).
+    Template bisa diubah admin lewat Pengaturan → Akun Login (pengaturan.fmt_akun);
+    kosong = memakai format bawaan di bawah ini. */
+function wa_pesan_akun(string $url, string $user, string $sandi, string $namaSantri, string $kelas, array $pengaturan = []): string {
+    $dari = ($namaSantri !== '' ? ' dari ' . $namaSantri : '') . ($kelas !== '' ? ' (' . $kelas . ')' : '');
+    $awal = "Assalamu'alaikum warahmatullahi wabarakatuh.\n"
+          . "\n"
+          . 'Yth. Bapak/Ibu Wali{santri}' . "\n"
+          . "\n"
+          . 'Akun Portal Wali sudah dibuat:' . "\n"
+          . "\n"
+          . 'Nama pengguna : {username}' . "\n"
+          . 'Kata sandi    : {sandi}' . "\n"
+          . "\n"
+          . 'Silakan masuk di:' . "\n"
+          . '{url}' . "\n"
+          . "\n"
+          . 'Setelah masuk, mohon ganti kata sandi Anda melalui menu Akun.' . "\n"
+          . 'Agar lebih mudah dibuka dari HP, pasang aplikasinya: buka menu Akun lalu pilih "Instal Aplikasi".' . "\n"
+          . 'Terima kasih.';
+    return fmt_pesan_dari($pengaturan, 'fmt_akun', $awal, [
+        'santri'    => $dari,
+        'username'  => $user,
+        'sandi'     => $sandi,
+        'url'       => $url,
+        'kelas'     => $kelas,
+        'pesantren' => (string)($pengaturan['nama_pesantren'] ?? ''),
     ]);
 }
 
@@ -1020,7 +1029,7 @@ if ($p === 'pengguna') {
                     $hpP = wa_format_hp($hpRaw);
                     if ($hpP !== '') {
                         wa_antre_akun($db, $hpP, $namaSan !== '' ? $namaSan : $recP['nama'],
-                            wa_pesan_akun($urlP, $userP, $sandiP, $namaSan, $kelasSan), (string)$recP['id']);
+                            wa_pesan_akun($urlP, $userP, $sandiP, $namaSan, $kelasSan, $db['pengaturan']), (string)$recP['id']);
                         $db['pengguna'][count($db['pengguna']) - 1]['sandi_kirim'] = date('c');
                         $rowP['no_hp'] = $hpP;
                         $antre++;
@@ -1068,7 +1077,7 @@ if ($p === 'pengguna') {
             $db['pengguna'][$iK]['sandi_tampil'] = $sandiK;
             $db['pengguna'][$iK]['sandi_kirim']  = date('c');
             wa_antre_akun($db, $hpK, $namaSanK !== '' ? $namaSanK : (string)$uK['nama'],
-                wa_pesan_akun($urlP, (string)$uK['username'], $sandiK, $namaSanK, $kelasK), (string)$uK['id']);
+                wa_pesan_akun($urlP, (string)$uK['username'], $sandiK, $namaSanK, $kelasK, $db['pengaturan']), (string)$uK['id']);
             $antreK++;
             $listK[] = [
                 'id'          => (string)$uK['id'],
@@ -2313,7 +2322,7 @@ if ($p === 'pengaturan') {
     if ($method === 'GET') { out(pengaturan_versi($db['pengaturan'])); }
     if ($method === 'PUT') {
         foreach (['nama_pesantren', 'alamat', 'kota', 'tahun_ajaran', 'logo_teks', 'nama_mudir', 'nama_bendahara', 'web', 'telp', 'portal_wali_key', 'tanggal_kepulangan',
-                  'fmt_kwitansi', 'fmt_kas', 'fmt_rekap', 'fmt_surat'] as $k) {
+                  'fmt_kwitansi', 'fmt_kas', 'fmt_rekap', 'fmt_surat', 'fmt_akun'] as $k) {
             if (isset($body[$k])) { $db['pengaturan'][$k] = (string)$body[$k]; }
         }
         if (isset($body['saldo_awal'])) { $db['pengaturan']['saldo_awal'] = (float)$body['saldo_awal']; }
