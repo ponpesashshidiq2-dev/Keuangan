@@ -232,8 +232,15 @@ function teksBaris(tr, lewati0) {
   return tr.dataset.cari;
 }
 
+/* semua kata pada q harus terdapat di teks baris (urutan bebas) — dipakai kotak Cari
+   Mutasi supaya baris yang sudah dikembalikan server (q-nya sudah menyempit ke satu
+   santri) tidak justru disembunyikan lagi oleh saringan di tempat */
+function kataCocok(teks, q) {
+  return q.split(/\s+/).every(k => teks.includes(k));
+}
+
 /* pasang filter di tempat pada kotak pencarian id;
-   cfg = { tabel: '#id-tabel', hitung?: (vis, q) => void, nomor?: true }
+   cfg = { tabel: '#id-tabel', hitung?: (vis, q) => void, nomor?: true, kata?: true }
    vis = indeks baris yang masih tampil (urut = urut data sumber) */
 function pasangFilterTabel(id, cfg) {
   CARI_STATE[id] = cfg.ambil;
@@ -262,7 +269,8 @@ function pasangFilterTabel(id, cfg) {
     const trs = $$('tbody tr', tbl).filter(tr => tr !== kosong);
     const vis = [];
     trs.forEach((tr, i) => {
-      const ok = q === '' || teksBaris(tr, !!cfg.nomor).includes(q);
+      const t = teksBaris(tr, !!cfg.nomor);
+      const ok = q === '' || (cfg.kata ? kataCocok(t, q) : t.includes(q));
       tr.style.display = ok ? '' : 'none';
       if (ok) {
         vis.push(i);
@@ -2961,6 +2969,9 @@ async function pageMutasi(kode, opt) {
   if (f.sampai) qs.set('sampai', f.sampai);
   if (f.jenis_transaksi && f.jenis_transaksi !== 'semua') qs.set('jenis_transaksi', f.jenis_transaksi);
   if (f.santri_id) qs.set('santri_id', f.santri_id);
+  /* kotak Cari ikut ke server — bila isinya menunjuk satu santri, saldo berjalan
+     (kolom Saldo, kartu Saldo, total, rekap) menyempit ke santri itu */
+  if (f.q) qs.set('q', f.q);
 
   const [data, set, santri, pemb, akunP] = await Promise.all([
     API.get('/api/mutasi?' + qs),
@@ -3097,7 +3108,7 @@ async function pageMutasi(kode, opt) {
     </div>`) : ''}
 
     <div class="filters card card-pad mt">
-      <div class="field grow"><label>Cari</label><input id="m-q" value="${esc(f.q)}" placeholder="nama, No BKM/BKK, akun, atau keterangan…"></div>
+      <div class="field grow"><label>Cari</label><input id="m-q" value="${esc(f.q)}" placeholder="nama santri (Saldo ikut santri itu), No BKM/BKK, akun, atau keterangan…"></div>
       <div class="field"><label>Dari</label><input type="date" id="m-dari" value="${f.dari}"></div>
       <div class="field"><label>Sampai</label><input type="date" id="m-sampai" value="${f.sampai}"></div>
       <div class="field"><label>Jenis Transaksi</label><select id="m-fjenis">
@@ -3252,6 +3263,7 @@ async function pageMutasi(kode, opt) {
     ambil: () => STATE.mutasi[kode],
     tabel: diMutasi ? '#m-tbl' : '#m-rtbl',
     nomor: !diMutasi,
+    kata: true,
     hitung: (vis) => {
       if (diMutasi) {
         let masuk = 0, keluar = 0;
@@ -3287,8 +3299,39 @@ async function pageMutasi(kode, opt) {
       dari: $('#m-dari').value, sampai: $('#m-sampai').value, q: $('#m-q').value.trim(),
       jenis_transaksi: $('#m-fjenis').value, santri_id: $('#m-santri').value
     });
-    pageMutasi(kode);
+    return pageMutasi(kode);
   };
+  /* saringan kotak Cari berjalan di tempat (tanpa render) — tapi saldonya kini
+     dihitung server utk santri yang sedang dicari, jadi setelah jeda ketikan halaman
+     diambil ulang. Fokus & kursor dipulihkan supaya mengetik tidak terputus. */
+  const mq = $('#m-q');
+  if (mq) {
+    const saringLama = mq.oninput;
+    let tungguCari = null;
+    mq.oninput = () => {
+      if (saringLama) saringLama();
+      clearTimeout(tungguCari);
+      tungguCari = setTimeout(async () => {
+        if (STATE.page !== 'mutasi-' + kode) return;
+        const el0 = document.getElementById('m-q');
+        if (!el0) return;
+        /* user sudah pindah mengetik ke kolom lain saat jeda → biarkan, render ulang
+           justru menimpa ketikannya (penerapan berikutnya datang dari filter lain) */
+        const akt = document.activeElement;
+        if (akt && akt !== el0 && /^(INPUT|SELECT|TEXTAREA)$/.test(akt.tagName)) return;
+        const diCari = akt === el0;
+        const pos = diCari ? el0.selectionStart : null;
+        await applyFilter();
+        if (!diCari) return;
+        const el = $('#m-q');
+        const kini = document.activeElement;
+        if (el && (!kini || kini === document.body)) {
+          el.focus();
+          if (pos !== null) { try { el.setSelectionRange(pos, pos); } catch (e) { /* input tanpa kursor */ } }
+        }
+      }, 450);
+    };
+  }
   ['m-dari', 'm-sampai', 'm-fjenis', 'm-santri'].forEach(id => $('#' + id).onchange = applyFilter);
   $('#m-reset').onclick = () => { STATE.mutasi[kode] = { tab: f.tab }; pageMutasi(kode); };
   $('#m-csv').onclick = () => {

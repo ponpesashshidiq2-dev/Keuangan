@@ -5259,6 +5259,48 @@ if ($p === 'gaji') {
     fail('Method tidak diizinkan', 405);
 }
 
+/** Kotak Cari (q) pada Mutasi menunjuk tepat SATU santri? → penyempitan saldo berjalan.
+ *  Kandidat: nama persis, nama mengandung teks cari, atau teks cari mengandung nama
+ *  (huruf nama >= 3). Bila tak satu pun terdaftar sebagai santri, coba satu-satunya
+ *  nama pada mutasi akun ini (entry manual tanpa santri_id). Tidak unik / bukan nama
+ *  → ['sid' => '', 'nama' => ''] sehingga saldo tetap global seperti biasanya. */
+function mutasi_cari_santri(array $db, string $q, string $akun): array
+{
+    $kosong = ['sid' => '', 'nama' => ''];
+    $t = lower(trim($q));
+    if (strlen($t) < 2) { return $kosong; }
+
+    $daftar = [];
+    foreach (($db['santri'] ?? []) as $s) {
+        $id = (string)($s['id'] ?? '');
+        $nama = trim((string)($s['nama'] ?? ''));
+        $ln = lower($nama);
+        if ($id === '' || $ln === '') { continue; }
+        if ($ln === $t || strpos($ln, $t) !== false || (strlen($ln) >= 3 && strpos($t, $ln) !== false)) {
+            $daftar[$id] = $nama;
+        }
+    }
+    if (count($daftar) === 1) {
+        $idSatu = array_keys($daftar)[0];
+        return ['sid' => $idSatu, 'nama' => $daftar[$idSatu]];
+    }
+    if (count($daftar) > 1) { return $kosong; }
+
+    $manual = [];
+    foreach (($db['jurnal'] ?? []) as $x) {
+        $arahX = ($x['arah'] ?? 'masuk') === 'keluar' ? 'keluar' : 'masuk';
+        $cocok = ($arahX === 'masuk' && (string)($x['akun'] ?? '') === $akun)
+              || ($arahX === 'keluar' && (string)($x['sumber_dana'] ?? '') === $akun);
+        if (!$cocok) { continue; }
+        $nama = trim((string)($x['nama'] ?? ''));
+        $ln = lower($nama);
+        if ($ln === '') { continue; }
+        if ($ln === $t || strpos($ln, $t) !== false) { $manual[$ln] = $nama; }
+    }
+    if (count($manual) === 1) { return ['sid' => '', 'nama' => array_values($manual)[0]]; }
+    return $kosong;
+}
+
 /* =========================================================
  * MUTASI KAS PER AKUN — Uang Saku / Tabungan / Tagihan Lain-lain
  * GET  p=mutasi&sub=<kode>&dari=&sampai=&q=&jenis_transaksi=&arah=masuk|keluar
@@ -5298,18 +5340,31 @@ if ($p === 'mutasi') {
             return $c !== 0 ? $c : ($a['ord'] <=> $b['ord']);
         });
 
-        /* filter per santri — seluruh perhitungan (saldo awal, list, rekap) ikut menyempit */
-        $sidF = isset($_GET['santri_id']) ? trim((string)$_GET['santri_id']) : '';
+        /* filter per santri — seluruh perhitungan (saldo awal, list, rekap) ikut menyempit.
+           Sumbernya: dropdown Santri (santri_id) ATAU kotak Cari (q) yang menunjuk tepat
+           satu nama santri — supaya kolom Saldo = saldo berjalan santri itu, bukan saldo
+           global kas khusus (sebelumnya menyaring nama di Cari hanya menyembunyikan baris,
+           kolom Saldo & seluruh total tetap milik semua santri). */
+        $sidF  = isset($_GET['santri_id']) ? trim((string)$_GET['santri_id']) : '';
+        $namaF = '';
         if ($sidF !== '') {
-            $namaF = '';
             foreach ($db['santri'] as $s) {
                 if ((string)$s['id'] === $sidF) { $namaF = lower(trim((string)$s['nama'])); break; }
             }
             if ($namaF === '') { fail('Santri tidak ditemukan', 404); }
+        } elseif ($q !== '') {
+            $sc    = mutasi_cari_santri($db, $q, $akun);
+            $sidF  = $sc['sid'];
+            $namaF = lower($sc['nama']);
+            /* nama acuan dikeluarkan dari q — sisa kata menyaring di dalam santri tsb,
+               bukan justru mengosongkan hasil (q = "Muflih Sadewa kasbon") */
+            if ($sc['nama'] !== '') { $q = trim(str_ireplace($sc['nama'], ' ', $q)); }
+        }
+        if ($sidF !== '' || $namaF !== '') {
             $semua = array_values(array_filter($semua, function ($m) use ($sidF, $namaF) {
                 $x   = $m['j'];
                 $sid = trim((string)($x['santri_id'] ?? ''));
-                if ($sid !== '') { return $sid === $sidF; }
+                if ($sidF !== '' && $sid !== '') { return $sid === $sidF; }
                 return lower(trim((string)($x['nama'] ?? ''))) === $namaF;
             }));
         }
@@ -5363,6 +5418,7 @@ if ($p === 'mutasi') {
             $idAw = (string)($sAw['id'] ?? '');
             if ($idAw === '') { continue; }
             if ($sidF !== '' && $idAw !== $sidF) { continue; }
+            if ($sidF === '' && $namaF !== '' && lower(trim((string)($sAw['nama'] ?? ''))) !== $namaF) { continue; }
             $nAw = saldo_awal_kas_khusus_santri($db, $akun, $idAw, '');
             if ($nAw == 0) { continue; }
             $perSantri['s:' . $idAw] = [
