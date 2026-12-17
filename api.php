@@ -180,6 +180,9 @@ function tagihan_hapus_bulk(array &$db, string $periode, array $kolom = [], arra
             && (!$santri_ids || in_array((string)$t['santri_id'], $santri_ids, true));
         if (!$cocok) { $sisa[] = $t; continue; }
         if (isset($adaBayar[(string)$t['id']])) { $lewati++; $sisa[] = $t; continue; }
+        /* baris pecahan angsur (induk/anak) tak boleh ikut terhapus massal —
+           keluarga cicilan harus utuh; hapus lewat Rencana/Angsur Kartu Kepulangan */
+        if (kepulangan_tagihan_transformasi($t)) { $lewati++; $sisa[] = $t; continue; }
         $dihapus++;
     }
     $db['tagihan'] = array_values($sisa);
@@ -274,6 +277,7 @@ function tagihan_lain_sinkron(array &$db, string $santriId, string $periode = ''
             $st['hapus']++;
         } elseif ($bayar < (float)$t['nominal'] - 0.01) {
             $db['tagihan'][$i]['nominal'] = $bayar;
+            if (isset($db['tagihan'][$i]['asli'])) { $db['tagihan'][$i]['asli']['nominal'] = $bayar; }  // baris pecahan: sinkronkan nominal asli
             $st['ubah']++;
         }
     };
@@ -287,6 +291,7 @@ function tagihan_lain_sinkron(array &$db, string $santriId, string $periode = ''
             foreach ($belum as $i) { if ($i !== $utama) { $tutup($db, $i); } }   // ganda lama ditutup
             if (abs((float)$db['tagihan'][$utama]['nominal'] - $utang) >= 0.5) {
                 $db['tagihan'][$utama]['nominal'] = $utang;   // Data Santri berubah → nominal tagihan ikut
+                if (isset($db['tagihan'][$utama]['asli'])) { $db['tagihan'][$utama]['asli']['nominal'] = $utang; }  // baris pecahan
                 $st['ubah']++;
             }
         } elseif ($periode !== '') {
@@ -1215,6 +1220,8 @@ if ($p === 'pengguna') {
  * GET p=wali&sub=mutasi&akun=uang-saku|tabungan|tagihan-lain&dari=&sampai=&arah=
  * GET p=wali&sub=kepulangan                     status Kartu Kepulangan (rencana bayar/angsur/kesanggupan)
  * POST p=wali&sub=kepulangan {act:…}            simpan rencana bayar, angsur & surat kesanggupan
+ *        (santri berkesanggupan: tagihan dipecah per bulan cicilan / ditandai
+ *         jatuh_tanggal — daftar tagihan hanya menampilkan yang jatuh tempo)
  * GET p=wali&tahun=<tahun>                      tampilkan informasi keuangan tahun tertentu
  *        (read-only: data tahun tsb dibaca dari file tahunnya, TAHUN AKTIF GLOBAL
  *         TIDAK berubah — wali bebas memilih tahun tanpa mengubah data pesantren)
@@ -1224,6 +1231,7 @@ function wali_tagihan_row(array $db, array $t, bool $riwayat = false): array {
     $jn    = find_by_id($db['jenis_tagihan'], (string)($t['jenis_id'] ?? ''));
     $sisa  = tagihan_sisa($db, $t);
     $nom   = (float)($t['nominal'] ?? 0);
+    $jt    = trim((string)($t['jatuh_tanggal'] ?? ''));
     $row   = [
         'id'      => (string)($t['id'] ?? ''),
         'periode' => (string)($t['periode'] ?? ''),
@@ -1234,6 +1242,9 @@ function wali_tagihan_row(array $db, array $t, bool $riwayat = false): array {
         'sisa'    => $sisa,
         'tampil_sisa' => tagihan_tampil_sisa($db, $t),
         'status'  => tagihan_status($db, $t),
+        /* pecahan angsur: baris anak tampil sbg "cicilan" (aksi disembunyikan) */
+        'jatuh_tanggal' => (preg_match('/^\d{4}-\d{2}-\d{2}$/', $jt) ? $jt : null),
+        'split_induk'   => (string)($t['split_induk'] ?? ''),
     ];
     if ($riwayat) {
         $bayar = [];
@@ -1260,6 +1271,14 @@ function wali_tagihan_row(array $db, array $t, bool $riwayat = false): array {
  *    kesanggupan:{batas,catatan,dibuat}|null, diubah}
  * Nominal tiap cicilan wajib menjumlah SAMA dengan sisa tagihan saat disimpan.
  * Acuan: pengaturan.tanggal_kepulangan (global YYYY-MM-DD; '' = tanpa batas)
+ *
+ * PECAHAN TAGIHAN (khusus santri berkesanggupan): saat act kesanggupan/angsur/
+ * rencana/rencana-semua disimpan, tagihan ikut dipecah/ditandai supaya daftar
+ * tagihan hanya menampilkan cicilan JATUH TEMPO (lihat kepulangan_pecah_tagihan
+ * & kepulangan_tandai_jatuh — meta baris: asli/split_anak/split_induk/
+ * jatuh_tanggal, INTERNAL jangan bocor ke klien). act hapus-kesanggupan
+ * mengembalikan seluruh baris ke bentuk asli. Santri TANPA kesanggupan tidak
+ * pernah diubah (perilaku lama utuh).
  * ========================================================= */
 
 /** tanggal kepulangan pengaturan ('' bila belum diisi) */
@@ -1309,6 +1328,149 @@ function kepulangan_cek_setelah(array $db, string $tgl, string $untuk): string {
     return $tgl;
 }
 
+/* =========================================================
+ * PECAHAN TAGIHAN ANGSUR — khusus santri BERKESANGGUPAN
+ * Saat kesanggupan/angsur/rencana disimpan, tagihan dipecah / ditandai supaya
+ * daftar tagihan (entry jurnal, surat tagihan, rekap) hanya menampilkan cicilan
+ * yang SUDAH jatuh tempo — cicilan masa depan muncul TEPAT pada tanggalnya.
+ * Baris INDUK memakai id asli (pembayaran & label jurnal tetap valid).
+ * Meta baris tagihan (INTERNAL — jangan bocor ke klien):
+ *   asli          : {periode, nominal} baris sebelum dipecah (dipulihkan saat digabung)
+ *   split_anak    : [id baris anak cicilan 2..N]
+ *   split_induk   : id baris induk (pada baris anak)
+ *   jatuh_tanggal : YYYY-MM-DD jatuh tempo baris ini
+ * Invarian: Σ sisa anak + sudah bayar induk = sisa SEBELUM dipecah.
+ * Semua mutasi hanya di memori — bila validasi berikutnya gagal (fail keluar
+ * sebelum db_save), perubahan dibuang dan data di disk tidak tersentuh.
+ * ========================================================= */
+
+/** Baris tagihan punya meta transformasi (pecahan angsur / tandai jatuh)? */
+function kepulangan_tagihan_transformasi(array $t): bool {
+    return isset($t['asli']) || isset($t['split_anak']) || isset($t['split_induk']) || isset($t['jatuh_tanggal']);
+}
+
+/** Pulihkan baris tagihan: gabung anak → induk, kembalikan periode & nominal
+ *  ASLI, buang meta. No-op bila baris tidak terpecah. Aman dipanggil berulang. */
+function kepulangan_kembalikan_tagihan(array &$db, string $id): void {
+    if ($id === '') { return; }
+    $cari = function (string $x) use (&$db): ?int {
+        foreach ($db['tagihan'] as $i => $t) { if ((string)($t['id'] ?? '') === $x) { return $i; } }
+        return null;
+    };
+    $idx = $cari($id);
+    if ($idx === null) { return; }
+    $t = $db['tagihan'][$idx];
+    $induk = (string)($t['split_induk'] ?? '');
+    if ($induk !== '') {
+        /* dipanggil pada baris ANAK: induk masih ada → pulihkan induk saja;
+           induk hilang → jadikan anak baris mandiri (buang meta) */
+        if ($cari($induk) !== null) { kepulangan_kembalikan_tagihan($db, $induk); return; }
+        unset($db['tagihan'][$idx]['split_induk'], $db['tagihan'][$idx]['jatuh_tanggal'],
+              $db['tagihan'][$idx]['asli'], $db['tagihan'][$idx]['split_anak']);
+        return;
+    }
+    /* pindahkan pembayaran & rujukan jurnal anak → induk, lalu hapus baris anak */
+    $anak = array_values(array_filter(array_map('strval', is_array($t['split_anak'] ?? null) ? $t['split_anak'] : [])));
+    foreach ($anak as $cid) {
+        foreach ($db['pembayaran'] as $iP => $pP) {
+            if ((string)($pP['tagihan_id'] ?? '') === $cid) { $db['pembayaran'][$iP]['tagihan_id'] = $id; }
+        }
+        foreach (($db['jurnal'] ?? []) as $iJ => $jJ) {
+            if ((string)($jJ['tagihan_id'] ?? '') === $cid) { $db['jurnal'][$iJ]['tagihan_id'] = $id; }
+        }
+    }
+    if ($anak) {
+        $db['tagihan'] = array_values(array_filter($db['tagihan'], function ($x) use ($anak) {
+            return !in_array((string)($x['id'] ?? ''), $anak, true);
+        }));
+        $idx = $cari($id);                       // indeks bergeser setelah penghapusan anak
+        if ($idx === null) { return; }
+    }
+    if (isset($t['asli']) && is_array($t['asli'])) {
+        if (array_key_exists('periode', $t['asli'])) { $db['tagihan'][$idx]['periode'] = (string)$t['asli']['periode']; }
+        if (array_key_exists('nominal', $t['asli'])) { $db['tagihan'][$idx]['nominal'] = (float)$t['asli']['nominal']; }
+    }
+    unset($db['tagihan'][$idx]['asli'], $db['tagihan'][$idx]['split_anak'],
+          $db['tagihan'][$idx]['split_induk'], $db['tagihan'][$idx]['jatuh_tanggal']);
+}
+
+/** Siapkan tagihan utk diedit/diulang: bila baris (atau id yang diberikan adalah
+ *  anak dari) sudah terpecah → gabungkan dulu ke bentuk aslinya. */
+function kepulangan_siapkan_tagihan(array &$db, string $id): void {
+    if ($id === '') { return; }
+    $t = find_by_id($db['tagihan'], $id);
+    if (!$t) { return; }
+    $induk = (string)($t['split_induk'] ?? '');
+    if ($induk !== '') { kepulangan_kembalikan_tagihan($db, $induk); return; }
+    if (kepulangan_tagihan_transformasi($t)) { kepulangan_kembalikan_tagihan($db, $id); }
+}
+
+/** Pecah tagihan → 1 baris induk (cicilan pertama, id asli) + baris anak utk
+ *  cicilan 2..N. $plan = [{tanggal, nominal}] urut; Σ nominal wajib = sisa
+ *  tagihan (±Rp0,5) — bila tak cocok / tagihan tak ada → dibiarkan utuh. */
+function kepulangan_pecah_tagihan(array &$db, string $id, array $plan): void {
+    if ($id === '' || !$plan) { return; }
+    kepulangan_siapkan_tagihan($db, $id);           // gabung dulu bila sudah terpecah
+    $t = find_by_id($db['tagihan'], $id);
+    if (!$t) { return; }
+    $baris = [];
+    foreach ($plan as $e) {
+        if (!is_array($e)) { continue; }            // entri lama (string) tanpa nominal
+        $tg = trim((string)($e['tanggal'] ?? ''));
+        $nm = (float)($e['nominal'] ?? 0);
+        if (kepulangan_cek_tgl($tg) && $nm > 0) { $baris[] = ['tanggal' => $tg, 'nominal' => $nm]; }
+    }
+    if (!$baris) { return; }
+    usort($baris, function ($a, $b) { return strcmp($a['tanggal'], $b['tanggal']); });
+    $sisa  = tagihan_sisa($db, $t);
+    $total = 0.0;
+    foreach ($baris as $b) { $total += $b['nominal']; }
+    if (abs($total - $sisa) > 0.5) { return; }       // Σ plan ≠ sisa → jangan dipecah
+    $b1      = $baris[0];
+    $dibayar = (float)$t['nominal'] - $sisa;
+    $idx     = null;
+    foreach ($db['tagihan'] as $i => $x) { if ((string)($x['id'] ?? '') === $id) { $idx = $i; break; } }
+    if ($idx === null) { return; }
+    $asli = ['periode' => (string)($t['periode'] ?? ''), 'nominal' => (float)($t['nominal'] ?? 0)];
+    $db['tagihan'][$idx]['periode']       = substr($b1['tanggal'], 0, 7);
+    $db['tagihan'][$idx]['nominal']       = $dibayar + $b1['nominal'];
+    $db['tagihan'][$idx]['jatuh_tanggal'] = $b1['tanggal'];
+    $db['tagihan'][$idx]['asli']          = $asli;
+    $db['tagihan'][$idx]['split_anak']    = [];
+    for ($i = 1, $n = count($baris); $i < $n; $i++) {
+        $b   = $baris[$i];
+        $cid = uid($db, 'tagihan');
+        $db['tagihan'][] = [
+            'id'            => $cid,
+            'santri_id'     => (string)($t['santri_id'] ?? ''),
+            'periode'       => substr($b['tanggal'], 0, 7),
+            'jenis_id'      => (string)($t['jenis_id'] ?? ''),
+            'nominal'       => $b['nominal'],
+            'dibuat'        => date('c'),
+            'jatuh_tanggal' => $b['tanggal'],
+            'split_induk'   => $id,
+        ];
+        $db['tagihan'][$idx]['split_anak'][] = $cid;
+    }
+}
+
+/** Tandai satu baris tagihan tampil TEPAT pada tanggal $tgl (rencana bayar
+ *  tunggal santri berkesanggupan): simpan periode & nominal asli + jatuh_tanggal,
+ *  periode baris ikut bulan tanggal tsb. Tanpa anak (bayar tunggal). */
+function kepulangan_tandai_jatuh(array &$db, string $id, string $tgl): void {
+    if ($id === '' || !kepulangan_cek_tgl($tgl)) { return; }
+    kepulangan_siapkan_tagihan($db, $id);           // gabung dulu bila terpecah
+    $idx = null;
+    foreach ($db['tagihan'] as $i => $x) { if ((string)($x['id'] ?? '') === $id) { $idx = $i; break; } }
+    if ($idx === null) { return; }
+    $t = $db['tagihan'][$idx];
+    if (!isset($t['asli'])) {
+        $db['tagihan'][$idx]['asli'] = ['periode' => (string)($t['periode'] ?? ''), 'nominal' => (float)$t['nominal']];
+    }
+    $db['tagihan'][$idx]['periode']       = substr($tgl, 0, 7);
+    $db['tagihan'][$idx]['jatuh_tanggal'] = $tgl;
+}
+
 /** status kepulangan satu santri — dipakai portal wali (boleh_unduh) & admin (siap) */
 function kepulangan_eval(array $db, string $sid): array {
     $tg      = kepulangan_tgl_kunci($db);
@@ -1344,11 +1506,23 @@ function kepulangan_eval(array $db, string $sid): array {
             }
         }
         usort($per, function ($a, $b) { return strcmp($a['tanggal'], $b['tanggal']); });
+        /* baris ANAK hasil pecahan angsur: rencana/angsur tersimpan di baris induk
+           (recK key = id induk) — sintesis jadwal cicilan dari jatuh_tanggal baris
+           supaya kartu/surat pernyataan tetap menampilkan tanggal cicilannya */
+        if (!$per && !empty($r['split_induk'])) {
+            $jtS = trim((string)($r['jatuh_tanggal'] ?? ''));
+            if (kepulangan_cek_tgl($jtS) && $r['sisa'] > 0) {
+                $per = [['tanggal' => $jtS, 'nominal' => $r['sisa'], 'lewat' => $jtS < $hariIni]];
+            }
+        }
         $r['angsur']      = $per ? array_column($per, 'tanggal') : null;
         $r['angsur_able'] = kepulangan_boleh_angsur($r['jenis']);
-        /* tanggal angsuran yang SUDAH lewat — daftar "muncul" sbg tagihan lewat batas */
+        /* tanggal angsuran yang SUDAH lewat — daftar "muncul" sbg tagihan lewat batas;
+           baris ber-jatuh_tanggal (pecahan) ikut ditandai bila lewat & belum lunas */
         $lewat = false;
         foreach ($per as $pA) { $lewat = $lewat || $pA['lewat']; }
+        $jtR = trim((string)($r['jatuh_tanggal'] ?? ''));
+        if ($jtR !== '' && kepulangan_cek_tgl($jtR) && $jtR < $hariIni && $r['sisa'] > 0) { $lewat = true; }
         $r['angsur_lewat'] = $lewat;
         $r['per_angsur']   = $per;
         $nomTotal   += $r['nominal'];
@@ -1690,7 +1864,12 @@ if ($p === 'wali') {
         $tagIdK = (string)($body['tagihan_id'] ?? '');
         $tagK   = $tagIdK !== '' ? find_by_id($db['tagihan'], $tagIdK) : null;
         $perluTagihan = in_array($actK, ['rencana', 'hapus-rencana', 'angsur', 'hapus-angsur'], true);
-        if ($perluTagihan && (!$tagK || (string)($tagK['santri_id'] ?? '') !== $sidW)) { fail('Tagihan tidak ditemukan', 404); }
+        if ($perluTagihan) {
+            /* baris pecahan angsur dipulihkan dulu — validasi & sisa memakai nilai UTUH */
+            kepulangan_siapkan_tagihan($db, $tagIdK);
+            $tagK = $tagIdK !== '' ? find_by_id($db['tagihan'], $tagIdK) : null;
+            if (!$tagK || (string)($tagK['santri_id'] ?? '') !== $sidW) { fail('Tagihan tidak ditemukan', 404); }
+        }
 
         $simpan = function () use (&$db, $sidW, &$recK) {
             $recK['diubah'] = date('c');
@@ -1768,6 +1947,8 @@ if ($p === 'wali') {
             $tglK = kepulangan_cek_setelah($db, trim((string)($body['tanggal'] ?? '')), 'Tanggal rencana bayar');
             $recK['rencana'][$tagIdK] = $tglK;
             unset($recK['angsur'][$tagIdK]);          // rencana tunggal menggantikan angsur lama
+            /* santri berkesanggupan: baris tampil TEPAT pada tanggal rencana */
+            if (!empty($recK['kesanggupan'])) { kepulangan_tandai_jatuh($db, $tagIdK, $tglK); }
             $simpan();
             out(kepulangan_payload($db, $sW, $sidW));
         }
@@ -1779,6 +1960,8 @@ if ($p === 'wali') {
             $barisK = $validasiAngsur($tagK, $body);
             $recK['angsur'][$tagIdK] = $barisK;
             unset($recK['rencana'][$tagIdK]);          // angsur menggantikan rencana tunggal
+            /* santri berkesanggupan: pecah tagihan → 1 baris per bulan cicilan */
+            if (!empty($recK['kesanggupan'])) { kepulangan_pecah_tagihan($db, $tagIdK, $barisK); }
             $simpan();
             out(kepulangan_payload($db, $sW, $sidW));
         }
@@ -1797,6 +1980,7 @@ if ($p === 'wali') {
             foreach ($rekAll as $eK) {
                 if (!is_array($eK)) { fail('Data rencana tidak valid', 400); }
                 $idK2  = trim((string)($eK['id'] ?? ''));
+                kepulangan_siapkan_tagihan($db, $idK2);          // pulihkan baris bila terpecah
                 $tagK2 = $idK2 !== '' ? find_by_id($db['tagihan'], $idK2) : null;
                 if (!$tagK2) { fail('Tagihan tidak ditemukan', 404); }
                 $cekTag($tagK2);
@@ -1807,6 +1991,7 @@ if ($p === 'wali') {
             foreach ($angAll as $eK) {
                 if (!is_array($eK)) { fail('Data angsur tidak valid', 400); }
                 $idK2  = trim((string)($eK['id'] ?? ''));
+                kepulangan_siapkan_tagihan($db, $idK2);          // pulihkan baris bila terpecah
                 $tagK2 = $idK2 !== '' ? find_by_id($db['tagihan'], $idK2) : null;
                 if (!$tagK2) { fail('Tagihan tidak ditemukan', 404); }
                 $cekTag($tagK2);
@@ -1815,6 +2000,12 @@ if ($p === 'wali') {
                 $nAll++;
             }
             if (!$nAll) { fail('Belum ada rencana bayar yang diisi', 400); }
+            /* santri berkesanggupan: tandai rencana tunggal & pecahkan angsuran
+               (idempoten — baris lama digabung dulu oleh helper masing-masing) */
+            if (!empty($recK['kesanggupan'])) {
+                foreach ($recK['rencana'] as $idP => $tglP) { kepulangan_tandai_jatuh($db, (string)$idP, (string)$tglP); }
+                foreach ($recK['angsur'] as $idP => $planP) { kepulangan_pecah_tagihan($db, (string)$idP, is_array($planP) ? $planP : []); }
+            }
             $simpan();
             out(kepulangan_payload($db, $sW, $sidW));
         }
@@ -1825,11 +2016,27 @@ if ($p === 'wali') {
                 'catatan' => mb_substr(trim((string)($body['catatan'] ?? '')), 0, 500),
                 'dibuat'  => date('c'),
             ];
+            /* santri kini BERKESANGGUPAN → pecah tagihan berangsur jadi baris per
+               bulan cicilan & tandai rencana tunggal tepat pada tanggalnya */
+            foreach ($recK['angsur'] as $idP => $planP) {
+                kepulangan_pecah_tagihan($db, (string)$idP, is_array($planP) ? $planP : []);
+            }
+            foreach ($recK['rencana'] as $idP => $tglP) {
+                kepulangan_tandai_jatuh($db, (string)$idP, (string)$tglP);
+            }
             $simpan();
             out(kepulangan_payload($db, $sW, $sidW));
         }
         if ($actK === 'hapus-kesanggupan') {
-            if ($recLama) { $recK['kesanggupan'] = null; $simpan(); }
+            if ($recLama) {
+                $recK['kesanggupan'] = null;
+                /* bukan santri berkesanggupan lagi → lepas pecahan: baris tagihan
+                   kembali utuh (rencana/angsur tetap tersimpan di record) */
+                foreach (array_unique(array_merge(array_keys($recK['rencana']), array_keys($recK['angsur']))) as $idP) {
+                    kepulangan_kembalikan_tagihan($db, (string)$idP);
+                }
+                $simpan();
+            }
             out(kepulangan_payload($db, $sW, $sidW));
         }
         /* Surat Pernyataan Kesanggupan — JPG dirender browser (kop + TTD Mudir &
@@ -2019,9 +2226,80 @@ if ($p === 'wali') {
  * GET p=kepulangan              daftar santri + status kepulangan (boleh_unduh = siap,
  *                               admin tidak terkunci tanggal kepulangan)
  * GET p=kepulangan&sid=<id>     payload 1 santri utk render/unduh kartu
+ * GET p=kepulangan&rekap=kesanggupan
+ *      REKAP SURAT KESANGGUPAN — hanya santri yang sudah mengirim surat
+ *      kesanggupan, rincian tagihan yang SUDAH jatuh tempo (cicilan terpecah
+ *      muncul tepat pada tanggalnya) utk ditagih sebelum kepulangan
  * ========================================================= */
 if ($p === 'kepulangan') {
     if ($method !== 'GET') { fail('Method tidak diizinkan', 405); }
+
+    /* ---------- rekap kesanggupan (santri berkesanggupan + jatuh tempo) ---------- */
+    if (isset($_GET['rekap']) && (string)$_GET['rekap'] === 'kesanggupan') {
+        $hariIniR = date('Y-m-d');
+        $listR    = [];
+        foreach (($db['santri'] ?? []) as $rawR) {
+            $recR = kepulangan_cari($db, (string)$rawR['id']);
+            $kesR = ($recR && is_array($recR['kesanggupan'] ?? null) && $recR['kesanggupan']) ? $recR['kesanggupan'] : null;
+            if (!$kesR) { continue; }                       // hanya santri berkesanggupan
+            $sidR = (string)$rawR['id'];
+            $evR  = kepulangan_eval($db, $sidR);
+            if ($evR['sisa_total'] <= 0.01) { continue; }   // lunas — tak perlu ditagih
+            $sR     = santri_bersih($rawR, $db);
+            $rowsR  = []; $totalJatuhR = 0.0; $cicilanR = 0;
+            foreach ($evR['rows'] as $rowR) {
+                if ((float)($rowR['sisa'] ?? 0) <= 0) { continue; }
+                if (tagihan_jatuh_tempo($rowR, $hariIniR)) {
+                    $rowsR[] = [
+                        'label'         => (string)$rowR['label'],
+                        'jenis'         => (string)$rowR['jenis'],
+                        'periode'       => (string)$rowR['periode'],
+                        'jatuh_tanggal' => (string)($rowR['jatuh_tanggal'] ?? ''),
+                        'nominal'       => (float)$rowR['nominal'],
+                        'dibayar'       => (float)$rowR['dibayar'],
+                        'sisa'          => (float)$rowR['sisa'],
+                        'tampil_sisa'   => (float)$rowR['tampil_sisa'],
+                        'status'        => (string)$rowR['status'],
+                    ];
+                    $totalJatuhR += (float)$rowR['sisa'];
+                } else {
+                    $cicilanR++;                             // cicilan belum jatuh tempo
+                }
+            }
+            $listR[] = [
+                'santri' => [
+                    'id' => $sidR, 'nis' => (string)$sR['nis'], 'nama' => (string)$sR['nama'],
+                    'kelas' => (string)$sR['kelas'], 'asrama' => (string)$sR['asrama'],
+                ],
+                'kesanggupan'        => $kesR,
+                'pernyataan'         => kepulangan_pernyataan($db, $sidR),
+                'lunas'              => $evR['lunas'],
+                'siap'               => $evR['siap'],
+                'terkunci'           => $evR['terkunci'],
+                'alasan'             => $evR['alasan'],
+                'rows'               => $rowsR,
+                'total_jatuh_tempo'  => $totalJatuhR,
+                'total_sisa_semua'   => (float)$evR['sisa_total'],
+                'cicilan_berikutnya' => $cicilanR,
+                'angsur_lewat'       => count(array_filter($evR['rows'], function ($rX) { return !empty($rX['angsur_lewat']); })),
+            ];
+        }
+        /* batas kesanggupan terdekat dulu — yang paling mendesak ditagih */
+        usort($listR, function ($a, $b) {
+            $c = strcmp((string)($a['kesanggupan']['batas'] ?? ''), (string)($b['kesanggupan']['batas'] ?? ''));
+            return $c !== 0 ? $c : strcmp($a['santri']['nama'], $b['santri']['nama']);
+        });
+        $totalJatuhSemua = 0.0; $totalSisaSemua = 0.0;
+        foreach ($listR as $xR) { $totalJatuhSemua += $xR['total_jatuh_tempo']; $totalSisaSemua += $xR['total_sisa_semua']; }
+        out([
+            'hari_ini'            => $hariIniR,
+            'tanggal_kepulangan'  => kepulangan_tgl_kunci($db),
+            'jumlah'              => count($listR),
+            'total_jatuh_tempo'   => $totalJatuhSemua,
+            'total_sisa_semua'    => $totalSisaSemua,
+            'list'                => $listR,
+        ]);
+    }
 
     $sidK = trim((string)($_GET['sid'] ?? ''));
     if ($sidK !== '') {
@@ -6414,10 +6692,14 @@ if ($p === 'surat-tagihan') {
         }
         $rows = [];
         $adaTl = false;
+        $hariIniS = date('Y-m-d');
         foreach ($db['tagihan'] as $t) {
             if ((string)($t['santri_id'] ?? '') !== $sid) { continue; }
             $sisa = max(0.0, (float)($t['nominal'] ?? 0) - ($bayarPer[(string)$t['id']] ?? 0.0));
             if ($sisa <= 0) { continue; }
+            /* cicilan pecahan angsur yang belum jatuh tempo — jangan ditagih dulu */
+            $jtS = trim((string)($t['jatuh_tanggal'] ?? ''));
+            if ($jtS !== '' && kepulangan_cek_tgl($jtS) && $jtS > $hariIniS) { continue; }
             $jn = find_by_id($db['jenis_tagihan'], (string)($t['jenis_id'] ?? ''));
             $namaJenis = $jn ? (string)$jn['nama'] : 'Tagihan';
             $periode   = (string)($t['periode'] ?? '');
@@ -7252,6 +7534,10 @@ if ($p === 'tagihan') {
     }
 
     if ($method === 'DELETE' && $id) {
+        $tD = find_by_id($db['tagihan'], $id);
+        if ($tD && kepulangan_tagihan_transformasi($tD)) {
+            fail('Tagihan hasil pecahan angsur — ubah/hapus lewat Rencana/Angsur di Kartu Kepulangan', 400);
+        }
         foreach ($db['pembayaran'] as $pb) {
             if (($pb['tagihan_id'] ?? '') === $id) { fail('Tagihan sudah memiliki pembayaran'); }
         }

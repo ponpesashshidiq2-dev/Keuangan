@@ -1509,6 +1509,17 @@ function tagihan_status(array $db, array $tagihan): string {
     return 'sebagian';
 }
 
+/** Baris tagihan sudah jatuh tempo pada $hariIni (YYYY-MM-DD)?
+ *  Baris ber-"jatuh_tanggal" (pecahan angsur / rencana santri berkesanggupan)
+ *  muncul TEPAT pada tanggalnya; baris biasa muncul bila periode ≤ bulan berjalan. */
+function tagihan_jatuh_tempo(array $t, string $hariIni): bool {
+    $jt = trim((string)($t['jatuh_tanggal'] ?? ''));
+    if (preg_match('/^(\d{4})-(\d{2})-(\d{2})$/', $jt, $m) && checkdate((int)$m[2], (int)$m[3], (int)$m[1])) {
+        return $jt <= $hariIni;
+    }
+    return substr((string)($t['periode'] ?? ''), 0, 7) <= substr($hariIni, 0, 7);
+}
+
 /** Jadwal angsur sebuah tagihan dari record kepulangan: [{tanggal, nominal}] urut tanggal.
  *  Entri format lama (string tanggal tanpa nominal) tidak dipakai perhitungan bulanan. */
 function kepulangan_angsur_plan(array $db, string $tagihanId): array {
@@ -1543,6 +1554,10 @@ function kepulangan_angsur_plan(array $db, string $tagihanId): array {
 function tagihan_tampil_sisa(array $db, array $tagihan): float {
     $sisa = tagihan_sisa($db, $tagihan);
     if ($sisa <= 0) { return 0.0; }
+    /* baris pecahan angsur (punya meta transformasi kepulangan) tampil = sisa
+       riil baris itu sendiri — jadwal cicilan induk tidak boleh menimpa anak */
+    if (isset($tagihan['asli']) || isset($tagihan['split_anak'])
+        || isset($tagihan['split_induk']) || isset($tagihan['jatuh_tanggal'])) { return $sisa; }
     $plan = kepulangan_angsur_plan($db, (string)($tagihan['id'] ?? ''));
     if (!$plan) { return $sisa; }
     $bulan = substr(date('Y-m-d'), 0, 7);
@@ -1579,7 +1594,7 @@ function ringkas_tagihan(array $db, array $t): array {
     }
     usort($riwayat, function ($a, $b) { return strcmp($b['tanggal'] ?? '', $a['tanggal'] ?? ''); });
     $sisa = tagihan_sisa($db, $t);
-    return array_merge($t, [
+    $out  = array_merge($t, [
         'nama_santri' => $s ? $s['nama'] : '(dihapus)',
         'nis'         => $s ? $s['nis'] : '-',
         'kelas'       => $s ? $s['kelas'] : '-',
@@ -1590,6 +1605,10 @@ function ringkas_tagihan(array $db, array $t): array {
         'status'      => tagihan_status($db, $t),
         'riwayat'     => $riwayat,
     ]);
+    /* meta pecahan angsur (asli/split_anak/split_induk) internal — jangan bocor
+       ke klien; jatuh_tanggal dipertahankan (dipakai filter jatuh tempo) */
+    unset($out['asli'], $out['split_anak'], $out['split_induk']);
+    return $out;
 }
 
 /* ---------------------------------------------------------------

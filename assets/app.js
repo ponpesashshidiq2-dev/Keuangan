@@ -1970,7 +1970,7 @@ async function pageJurnal() {
         <label class="tagihan-item${nanti ? ' ti-nanti' : ''}${ubah ? ' ti-cicil' : ''}">
           ${nanti ? '' : `<input type="checkbox" data-tid="${esc(t.id)}" ${JPILIH.has(t.id) ? 'checked' : ''}>`}
           <span class="ti-periode">${periodeLabel(t.periode)}</span>
-          <span class="ti-nama">${esc(t.jenis)}${t.status === 'sebagian' ? ' <span class="badge sebagian" style="font-size:10px">Sebagian</span>' : ''}${ubah ? ' <span class="badge" style="font-size:10px;background:#fef9c3;color:#854d0e">Cicil</span>' : ''}${nanti ? ' <span class="badge cuti" style="font-size:10px">Berikutnya</span>' : ''}</span>
+          <span class="ti-nama">${esc(t.jenis)}${t.status === 'sebagian' ? ' <span class="badge sebagian" style="font-size:10px">Sebagian</span>' : ''}${ubah ? ' <span class="badge" style="font-size:10px;background:#fef9c3;color:#854d0e">Cicil</span>' : ''}${nanti ? (t.jatuh_tanggal ? ` <span class="badge cuti" style="font-size:10px">${tglLabel(t.jatuh_tanggal)}</span>` : ' <span class="badge cuti" style="font-size:10px">Berikutnya</span>') : ''}</span>
           <span class="ti-nilai">${ubah ? `<s class="ti-sisa">${fmt(dasar)}</s> ${fmt(o)}` : fmt(dasar)}</span>
         </label>`;
       };
@@ -1990,7 +1990,7 @@ async function pageJurnal() {
           ? JTAGIHAN.map(t => item(t, false)).join('')
           : `<div class="tagihan-empty">Belum ada tagihan jatuh tempo s/d ${periodeLabel(thisMonth())}.</div>`)
         + (JNANTI.length
-          ? `<div class="tagihan-next">⏱ Periode berikutnya — belum bisa di-entry sekarang:</div>` + JNANTI.map(t => item(t, true)).join('')
+          ? `<div class="tagihan-next">⏱ Belum jatuh tempo — belum bisa di-entry sekarang:</div>` + JNANTI.map(t => item(t, true)).join('')
           : '');
       $$('#j-tagihan-list input[type="checkbox"]').forEach(c => c.onchange = () => {
         if (c.checked) JPILIH.add(c.dataset.tid);
@@ -2051,8 +2051,12 @@ async function pageJurnal() {
             const semua = Array.isArray(r) ? r : [];
             const belum = semua.filter(t => Number(t.sisa) > 0)
               .sort((a, b) => String(a.periode).localeCompare(String(b.periode)));
-            JTAGIHAN = belum.filter(t => String(t.periode) <= thisMonth());
-            JNANTI   = belum.filter(t => String(t.periode) > thisMonth());
+            /* jatuh tempo: baris ber-jatuh_tanggal (pecahan angsur/rencana kesanggupan)
+               muncul TEPAT pada tanggalnya — sisanya mengikuti periode ≤ bulan ini */
+            const due = t => String(t.periode) <= thisMonth()
+              && (!t.jatuh_tanggal || today() >= String(t.jatuh_tanggal));
+            JTAGIHAN = belum.filter(due);
+            JNANTI   = belum.filter(t => !due(t));
             JLUNAS   = semua.length - belum.length;
             if (!belum.length) {
               if (semua.length) {
@@ -13113,7 +13117,8 @@ async function kkCetak() {
 
 function waliBarisKepulangan(r) {
   const id = esc(r.id);
-  const tanpaAksi = !r.id;   // baris sintetis Tagihan Lain (utang saldo kas) — tanpa tombol aksi
+  const anak = !!r.split_induk;   // baris cicilan hasil pecahan angsur (aksi di induk saja)
+  const tanpaAksi = !r.id || anak;   // baris sintetis Tagihan Lain / baris anak — tanpa tombol aksi
   const ada = !!(r.rencana || (r.angsur || []).length);
   const plan = r.rencana
     ? `<span class="chip">📅 Rencana ${tglLabel(r.rencana)}</span>`
@@ -13221,7 +13226,7 @@ function pernyataanSuratHTML(d, isi) {
 
         <p style="margin-top:16px">Orang Tua/ Wali dari Santri:</p>
         <div class="pn-baris"><span class="pn-k">Nama</span><span class="pn-c">:</span><span class="pn-v">${esc(s.nama || '')}</span></div>
-        <div class="pn-baris"><span class="pn-k">No</span><span class="pn-c">:</span><span class="pn-v">${esc(s.nis || '')}</span></div>
+        <div class="pn-baris"><span class="pn-k">NISN</span><span class="pn-c">:</span><span class="pn-v">${esc(s.nis || '')}</span></div>
 
         <p style="margin-top:16px">Dengan ini menyatakan sanggup untuk menyelesaikan seluruh biaya pendidikan di ${esc(p.nama_pesantren || 'pondok pesantren ini')} sebesar <strong>Rp ${angkaKw(total)}</strong> sesuai rincian pembayaran berikut:</p>
 
@@ -13564,7 +13569,10 @@ async function pageKepulangan() {
   /* status mengikuti bagian hash (#/kepulangan/lunas dst.) — hash polos = Semua */
   f.status = ['semua', 'lunas', 'siap', 'belum', 'terkunci'].includes(STATE.sub) ? STATE.sub : 'semua';
   STATE.kepulangan = f;
-  const d = await API.get('/api/kepulangan');
+  const [d, rekap] = await Promise.all([
+    API.get('/api/kepulangan'),
+    API.get('/api/kepulangan?rekap=kesanggupan').catch(() => null),
+  ]);
   if (STATE.page !== 'kepulangan') return;   /* halaman sudah berubah */
   /* q TIDAK dipakai menyaring di sini — pencarian menyaring baris di tempat (pasangFilterTabel) */
   const list = (d.list || []).filter(r => {
@@ -13609,6 +13617,44 @@ async function pageKepulangan() {
       <td class="actions"><button class="btn btn-sm" data-kk="${esc(r.santri.id)}"${r.boleh_unduh ? '' : ` disabled title="${esc(r.alasan)}"`}>🎫 Kartu</button></td>
     </tr>`).join('');
 
+  /* --- Rekap Surat Kesanggupan: santri BERKESANGGUPAN + tagihan jatuh tempo ---
+     (cicilan terpecah muncul tepat pada tanggalnya — lihat p=kepulangan&rekap) */
+  const rkList = (rekap && Array.isArray(rekap.list)) ? rekap.list : null;
+  const rkDetail = (r) => (r.rows || []).length
+    ? r.rows.map(x => `${esc(x.label)}${x.jatuh_tanggal ? ' · ' + tglLabel(x.jatuh_tanggal) : ' · ' + esc(x.periode)} — <strong>${fmt(x.sisa)}</strong>`).join('<br>')
+    : `<small class="muted">Belum jatuh tempo${r.cicilan_berikutnya ? ' · ' + r.cicilan_berikutnya + ' cicilan berikutnya' : ''}</small>`;
+  const rkRows = rkList ? rkList.map((r, i) => `
+    <tr>
+      <td class="num">${i + 1}</td>
+      <td class="nowrap">${esc(r.santri.nis)}</td>
+      <td><strong>${esc(r.santri.nama)}</strong><br><small class="muted">${esc(r.santri.kelas)}${r.santri.asrama ? ' · ' + esc(r.santri.asrama) : ''}</small></td>
+      <td class="nowrap">${r.kesanggupan && r.kesanggupan.batas ? tglLabel(r.kesanggupan.batas) : '—'}</td>
+      <td>${rkDetail(r)}</td>
+      <td class="num ${r.total_jatuh_tempo > 0 ? 'neg' : 'muted'}">${fmt(r.total_jatuh_tempo)}</td>
+      <td>${badgeR(r)}</td>
+      ${suratR(r)}
+    </tr>`).join('') : '';
+  const rekapHtml = !rkList ? '' : `
+    <div class="card" style="margin-top:14px">
+      <div class="card-head"><div><h3>✍️ Rekap Surat Kesanggupan</h3>
+        <span class="muted">Santri berkesanggupan · jatuh tempo s/d ${tglPanjang(rekap.hari_ini)} · <span id="rk-judul">${rkList.length} ditampilkan</span> · total jatuh tempo <strong>${fmt(rekap.total_jatuh_tempo || 0)}</strong> · total sisa <strong>${fmt(rekap.total_sisa_semua || 0)}</strong></span></div>
+        <div class="flex" style="gap:8px">
+          <button class="btn btn-sm" id="rk-cetak">🖨 Cetak</button>
+          <button class="btn btn-sm" id="rk-unduh">⤓ CSV</button>
+        </div></div>
+      <div class="card-pad">
+        <div class="flex" style="gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px">
+          <input id="rk-q" placeholder="Cari nama / NIS…" style="flex:1;min-width:180px">
+        </div>
+        <div class="table-wrap">
+          ${rkList.length ? `<table id="rk-tbl">
+            <thead><tr><th class="num">No</th><th>NIS</th><th>Santri</th><th>Batas</th><th>Tagihan Jatuh Tempo</th><th class="num">Total</th><th>Status</th><th>Surat Pernyataan</th></tr></thead>
+            <tbody>${rkRows}</tbody></table>`
+          : `<div class="empty"><div class="empty-ico">✍️</div><p>Belum ada santri berkesanggupan dengan tagihan.</p></div>`}
+        </div>
+      </div>
+    </div>`;
+
   cariSebelum('kk-q');
   $('#content').innerHTML = `
     <div class="card">
@@ -13626,7 +13672,7 @@ async function pageKepulangan() {
           : `<div class="empty"><div class="empty-ico">🎫</div><p>Tidak ada santri pada filter ini.</p></div>`}
         </div>
       </div>
-    </div>`;
+    </div>${rekapHtml}`;
 
   /* --- filter: menyaring baris di tempat tanpa render ulang --- */
   pasangFilterTabel('kk-q', {
@@ -13636,6 +13682,31 @@ async function pageKepulangan() {
     hitung: (vis) => setTeks('kk-judul', vis.length + ' ditampilkan')
   });
   $$('[data-kk]', $('#content')).forEach(b => b.onclick = () => kkBukaAdmin(b.dataset.kk));
+
+  /* --- aksi rekap kesanggupan: pencarian, cetak (print browser) & unduh CSV --- */
+  if (rkList && rkList.length) {
+    pasangFilterTabel('rk-q', {
+      ambil: () => ({}),
+      tabel: '#rk-tbl',
+      nomor: true,
+      hitung: (vis) => setTeks('rk-judul', vis.length + ' ditampilkan')
+    });
+  }
+  const rkCetak = $('#rk-cetak');
+  if (rkCetak) rkCetak.onclick = () => window.print();
+  const rkUnduh = $('#rk-unduh');
+  if (rkUnduh) rkUnduh.onclick = () => {
+    const head = ['No', 'NIS', 'Santri', 'Kelas', 'Batas Kesanggupan', 'Tagihan Jatuh Tempo', 'Total Jatuh Tempo', 'Total Sisa', 'Status', 'Surat Pernyataan'];
+    const body = (rkList || []).map((r, i) => [
+      i + 1, r.santri.nis, r.santri.nama, r.santri.kelas,
+      (r.kesanggupan && r.kesanggupan.batas) || '',
+      (r.rows || []).map(x => `${x.label} (${x.jatuh_tanggal || x.periode}) = ${fmt(x.sisa)}`).join(' | ') || '-',
+      r.total_jatuh_tempo, r.total_sisa_semua,
+      r.lunas ? 'Lunas' : r.terkunci ? 'Terkunci' : r.siap ? 'Siap' : 'Belum Lengkap',
+      r.pernyataan ? 'Ada' : 'Belum',
+    ]);
+    downloadCsv(`rekap-kesanggupan-${today()}.csv`, [head, ...body]);
+  };
 }
 
 /* ---------------- Mutasi uang saku / tabungan / tagihan lain ---------------- */
