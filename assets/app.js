@@ -7641,7 +7641,10 @@ async function pageSuratTagihan() {
   STATE.suratTagihan = f;
 
   const [santriList, set, rw] = await Promise.all([
-    API.get('/api/santri'),
+    /* daftar tersaring: santri berjadwal rencana/angsur muncul setelah tanggalnya tiba */
+    API.get('/api/surat-tagihan?act=daftar')
+      .then(r => (r && Array.isArray(r.list)) ? r.list : [])
+      .catch(() => API.get('/api/santri')),
     API.get('/api/pengaturan'),
     API.get('/api/surat-tagihan?act=riwayat').catch(() => ({ list: [] }))
   ]);
@@ -7654,6 +7657,10 @@ async function pageSuratTagihan() {
     catch (e) { toast(e.message, 'error'); }
   }
   if (data && !f.nomor) { f.nomor = data.nomor || ''; STATE.suratTagihan.nomor = f.nomor; }
+  /* pilihan lama sedang disembunyikan daftar → tetap tampil di select agar suratnya bisa dibuka */
+  if (data && f.santri_id && !santriArr.some(x => x.id === f.santri_id)) {
+    santriArr.push({ id: data.santri.id, nama: data.santri.nama, kelas: data.santri.kelas, status: data.santri.status });
+  }
 
   const namaSurat = (set.nama_lembaga || 'LEMBAGA SOSIAL, PENDIDIKAN DAN DAKWAH');
   const baris = data && Array.isArray(data.rows) ? data.rows : [];

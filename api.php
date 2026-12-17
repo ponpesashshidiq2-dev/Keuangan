@@ -6677,6 +6677,52 @@ if ($p === 'surat-tagihan') {
         out(['list' => array_slice(array_reverse($db['surat_terbit'] ?? []), 0, 300)]);
     }
 
+    /* ---------- daftar santri utk pemilih surat ----------
+       Santri berjadwal rencana/angsur (kesanggupan) disembunyikan selama SEMUA
+       tanggal jadwalnya masih akan datang; muncul lagi begitu ≥1 tanggal tiba. */
+    if ($method === 'GET' && $act === 'daftar') {
+        $hariIniD = date('Y-m-d');
+        $jtdPer = [];
+        foreach (($db['tagihan'] ?? []) as $tD) {
+            $jtD = trim((string)($tD['jatuh_tanggal'] ?? ''));
+            if ($jtD !== '' && kepulangan_cek_tgl($jtD)) {
+                $jtdPer[(string)($tD['santri_id'] ?? '')][] = $jtD;
+            }
+        }
+        $list = [];
+        foreach (($db['santri'] ?? []) as $raw) {
+            $sidD = (string)($raw['id'] ?? '');
+            $recD = kepulangan_cari($db, $sidD);
+            if ($recD) {
+                $tglD = $jtdPer[$sidD] ?? [];
+                if (is_array($recD['rencana'] ?? null)) {
+                    foreach ($recD['rencana'] as $tR) {
+                        $tR = trim((string)$tR);
+                        if (kepulangan_cek_tgl($tR)) { $tglD[] = $tR; }
+                    }
+                }
+                if (is_array($recD['angsur'] ?? null)) {
+                    foreach ($recD['angsur'] as $grp) {
+                        if (!is_array($grp)) { continue; }
+                        foreach ($grp as $eA) {
+                            $tA = is_array($eA) ? trim((string)($eA['tanggal'] ?? '')) : trim((string)$eA);
+                            if (kepulangan_cek_tgl($tA)) { $tglD[] = $tA; }
+                        }
+                    }
+                }
+                if ($tglD) {
+                    sort($tglD);
+                    if ($tglD[0] > $hariIniD) { continue; }   /* semua jadwal masih datang → sembunyikan */
+                }
+            }
+            $s = santri_bersih($raw, $db);
+            $list[] = ['id' => $s['id'], 'nis' => $s['nis'], 'nama' => $s['nama'],
+                       'kelas' => $s['kelas'], 'status' => $s['status']];
+        }
+        usort($list, function ($a, $b) { return strcasecmp($a['nama'], $b['nama']); });
+        out(['list' => $list]);
+    }
+
     if ($method === 'GET') {
         $sid = isset($_GET['santri_id']) ? trim((string)$_GET['santri_id']) : '';
         $raw = $sid !== '' ? find_by_id($db['santri'], $sid) : null;
