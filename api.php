@@ -3252,6 +3252,11 @@ if ($p === 'santri') {
             }
             /* saldo Tagihan Lain-lain MINUS = utang santri → ditampilkan sbg tagihan plus (positif) di Data Santri */
             $s['tagihan_lain'] = $s['saldo_lain'] < 0 ? abs($s['saldo_lain']) : 0.0;
+            /* Kolom tunggakan (tahun carry): otomatis 0 bila tagihan keluarganya
+               tahun sebelumnya sudah LUNAS semua — nilai tersimpan tidak dihapus. */
+            foreach (array_keys(tunggakan_kolom_keluarga()) as $kTung) {
+                $s[$kTung] = santri_nilai_kolom($db, $s, $kTung);
+            }
             $s['total_tagihan'] = santri_total_tagihan($s, $db) + $s['tagihan_lain'];
             $out[] = $s;
         }
@@ -3295,6 +3300,10 @@ if ($p === 'santri') {
         }
         $db['santri'][] = $s;
         db_save($db);
+        /* nilai efektif kolom tunggakan — sama dgn GET/PUT */
+        foreach (array_keys(tunggakan_kolom_keluarga()) as $kTung) {
+            $s[$kTung] = santri_nilai_kolom($db, $s, $kTung);
+        }
         out($s, 201);
     }
 
@@ -3330,6 +3339,11 @@ if ($p === 'santri') {
         $db['santri'][$idx] = $s;   // simpan dulu — saldo awal kas khusus baru terbaca di bawah
         $utangTl = saldo_kas_khusus_santri($db, 'Tagihan Lain-lain', $s['id'], $s['nama']);
         $s['tagihan_lain'] = $utangTl < 0 ? abs($utangTl) : 0.0;
+        /* Kolom tunggakan (tahun carry): efektif sama dgn GET — nilainya tidak
+           ikut tertimpa bila form tidak mengirimkannya. */
+        foreach (array_keys(tunggakan_kolom_keluarga()) as $kTung) {
+            $s[$kTung] = santri_nilai_kolom($db, $s, $kTung);
+        }
         $s['total_tagihan'] = santri_total_tagihan($s, $db) + $s['tagihan_lain'];
         /* Data Santri berubah → tagihan "Tagihan Lain" (salinan utang) ikut diselaraskan */
         $rTl = tagihan_lain_sinkron($db, $s['id']);
@@ -7473,7 +7487,8 @@ if ($p === 'tagihan') {
                 $eff   = preg_match('/^(spp|infaq|laundry)$/', $key)
                     ? $key . '_' . str_pad((string)$bulan, 2, '0', STR_PAD_LEFT)
                     : $key;
-                $nilai = isset($s[$eff]) ? (float)$s[$eff] : (float)($s['custom'][$eff] ?? 0);
+                /* efektif: kolom tunggakan ikut aturan lunas-tahun-lalu (0 bila sudah lunas) */
+                $nilai = isset($s[$eff]) ? santri_nilai_kolom($db, $s, $eff) : (float)($s['custom'][$eff] ?? 0);
                 if ($nilai <= 0) { $kosong++; continue; }
                 $jid  = jenis_untuk_kolom($db, $eff);
                 $ada  = false;

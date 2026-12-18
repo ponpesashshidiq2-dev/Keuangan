@@ -933,6 +933,78 @@ function santri_total_tagihan(array $s, array $db): float {
     return $total;
 }
 
+/* ---------------------------------------------------------------
+ * KOLOM TUNGGAKAN (sisa tahun sebelumnya)
+ * Nilai kolom tunggakan di Data Santri diisi admin dari sisa tagihan
+ * tahun lalu. Agar tidak basi: nilai itu otomatis dianggap KOSONG selama
+ * tagihan keluarga tsb pada tahun sebelumnya masih punya sisa - begitu
+ * LUNAS semua, kolom ikut kosong. Nilai TIDAK dihapus dari file, jadi
+ * bila pembayaran tahun lalu dihapus angkanya muncul kembali.
+ * --------------------------------------------------------------- */
+
+/** Kolom tunggakan Data Santri → kunci jenis tagihan tahun sebelumnya yang mengisinya */
+function tunggakan_kolom_keluarga(): array {
+    return [
+        'tunggakan_spp'          => ['spp', 'tunggakan_spp'],
+        'tunggakan_infaq'        => ['infaq', 'tunggakan_infaq'],
+        'tunggakan_laundry'      => ['laundry', 'tunggakan_laundry'],
+        'tunggakan_daftar_ulang' => ['daftar_ulang', 'tunggakan_daftar_ulang'],
+    ];
+}
+
+/**
+ * Sisa tagihan keluarga tunggakan pada tahun SEBELUMNYA, per santri.
+ * @return array [santri_id => [kolom_tunggakan => ['sisa' => float]]] (hanya santri/kolom yang punya tagihan)
+ * Di-cache per proses per tahun; hanya membaca file tahun (tagihan + pembayaran) —
+ * jenis_tagihan dipakai dari $db (data global, sama untuk semua tahun).
+ */
+function tunggakan_sisa_tahun_lalu(int $tahun, array $db): array {
+    static $cache = [];
+    if ($tahun <= TAHUN_PERTAMA) { return []; }
+    if (isset($cache[$tahun])) { return $cache[$tahun]; }
+    $famKey = []; $famNama = [];
+    foreach (tunggakan_kolom_keluarga() as $kolom => $fam) {
+        foreach ($fam as $jk) {
+            $famKey[$jk] = $kolom;
+            $namaKandidat = [kolom_nama($jk, $db)];
+            if (preg_match('/^(spp|infaq|laundry)$/', $jk)) { $namaKandidat[] = kolom_nama($jk . '_01', $db); }
+            foreach ($namaKandidat as $nm) { $famNama[strtolower($nm)] = $kolom; }
+        }
+    }
+    $jenis = [];
+    foreach (($db['jenis_tagihan'] ?? []) as $j) {
+        $jenis[(string)$j['id']] = ['key' => (string)($j['key'] ?? ''), 'nama' => strtolower((string)($j['nama'] ?? ''))];
+    }
+    $prev = db_baca_tahun($tahun - 1);
+    $out = [];
+    foreach (($prev['tagihan'] ?? []) as $t) {
+        $j = $jenis[(string)($t['jenis_id'] ?? '')] ?? null;
+        if ($j === null) { continue; }
+        $kolom = $famKey[$j['key']] ?? $famNama[$j['nama']] ?? '';
+        if ($kolom === '') { continue; }
+        $sid = (string)($t['santri_id'] ?? '');
+        if ($sid === '') { continue; }
+        if (!isset($out[$sid][$kolom])) { $out[$sid][$kolom] = ['sisa' => 0.0]; }
+        $out[$sid][$kolom]['sisa'] += tagihan_sisa($prev, $t);
+    }
+    return $cache[$tahun] = $out;
+}
+
+/**
+ * Nilai kolom tagihan seorang santri utk tampilan & generate tagihan.
+ * Kolom tunggakan: nilai admin dikosongkan (0) selama tagihan keluarganya
+ * tahun sebelumnya masih punya sisa; LUNAS semua → 0. Tanpa tagihan keluarga
+ * di tahun sebelumnya → nilai admin dipertahankan.
+ */
+function santri_nilai_kolom(array $db, array $s, string $key): float {
+    $v = (float)($s[$key] ?? 0);
+    if ($v <= 0 || !isset(tunggakan_kolom_keluarga()[$key])) { return $v; }
+    $prev = tunggakan_sisa_tahun_lalu(db_tahun(), $db);
+    $info = $prev[(string)($s['id'] ?? '')][$key] ?? null;
+    if ($info === null || $info['sisa'] > 0) { return $v; }
+    return 0.0;
+}
+
 /** Nilai satu jenis tagihan milik santri */
 function santri_nilai_tagihan(array $s, string $jenisKey, array $db): float {
     foreach (tagihan_kolom() as $k) {

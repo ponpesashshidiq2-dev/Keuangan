@@ -8292,7 +8292,7 @@ async function pageSantri() {
 
   const cols = kolomTabelSantri(f.grup, custom);
 
-  const th = cols.map(c => `<th class="${c.t === 'num' || c.t === 'rupiah' ? 'num' : ''} ${c.key === 'no' || c.key === 'nama' ? 'sticky-col' + (c.key === 'nama' ? '2' : '') : ''}">${esc(c.nama)}</th>`).join('');
+  const th = cols.map(c => `<th class="${c.t === 'num' || c.t === 'rupiah' ? 'num' : ''} ${c.key === 'no' || c.key === 'nama' ? 'sticky-col' + (c.key === 'nama' ? '2' : '') : ''}"${String(c.key).startsWith('tunggakan_') ? ' title="Otomatis kosong selama tagihan tahun sebelumnya masih ada sisa — begitu lunas semua nilainya diabaikan"' : ''}>${esc(c.nama)}</th>`).join('');
   const td = (s, c) => {
     const st = c.key === 'no' ? ' class="num sticky-col"' : c.key === 'nama' ? ' class="sticky-col2"' : '';
     if (c.key === '_aksi') return `<td class="actions"><button class="btn btn-sm" data-edit="${s.id}">Edit</button> <button class="btn btn-sm btn-danger" data-del="${s.id}">Hapus</button></td>`;
