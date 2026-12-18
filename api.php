@@ -6685,6 +6685,79 @@ if ($p === 'saldo-bank') {
  * POST p=surat-tagihan&act=terbit       → terbitkan/sinkronkan nomor + simpan riwayat
  * POST p=surat-tagihan&act=kirim-wa     → simpan JPG surat + antre kirim WhatsApp
  * ========================================================= */
+
+/** Baris tagihan YANG HARUS DITAGIHKAN utk satu santri — aturan sama dengan
+ *  Surat Tagihan: sisa > 0, cicilan belum jatuh tempo (jatuh_tanggal > hari ini)
+ *  dikecualikan, nilai per baris = tampil_sisa (angsur bulan berjalan bila ada
+ *  jadwal), + baris Tagihan Lain dari saldo kas minus bila barisnya tidak ada.
+ *  Dipakai p=surat-tagihan DAN blok kekurangan kwitansi BKM supaya angka di
+ *  ketiga dokumen selalu sama. */
+function tagihan_jatuh_tempo_rows(array $db, string $sid, string $namaSantri): array {
+    $bayarPer = [];
+    foreach ($db['pembayaran'] as $pb) {
+        $tid = (string)($pb['tagihan_id'] ?? '');
+        if ($tid === '') { continue; }
+        $bayarPer[$tid] = ($bayarPer[$tid] ?? 0.0) + (float)($pb['jumlah'] ?? 0);
+    }
+    $rows = [];
+    $adaTl = false;
+    $hariIniS = date('Y-m-d');
+    foreach ($db['tagihan'] as $t) {
+        if ((string)($t['santri_id'] ?? '') !== $sid) { continue; }
+        $sisa = max(0.0, (float)($t['nominal'] ?? 0) - ($bayarPer[(string)$t['id']] ?? 0.0));
+        if ($sisa <= 0) { continue; }
+        /* cicilan pecahan angsur yang belum jatuh tempo — jangan ditagih dulu */
+        $jtS = trim((string)($t['jatuh_tanggal'] ?? ''));
+        if ($jtS !== '' && kepulangan_cek_tgl($jtS) && $jtS > $hariIniS) { continue; }
+        $jn = find_by_id($db['jenis_tagihan'], (string)($t['jenis_id'] ?? ''));
+        $namaJenis = $jn ? (string)$jn['nama'] : 'Tagihan';
+        $periode   = (string)($t['periode'] ?? '');
+        /* label bulanan: "Infaq Wajib September" — sisanya nama jenis saja */
+        $label = tagihan_label($jn, $periode);
+        $dibayar = (float)($t['nominal'] ?? 0) - $sisa;
+        $rows[] = [
+            'label'     => $label,
+            'jenis'     => $namaJenis,
+            'periode'   => $periode,
+            'nominal'   => (float)($t['nominal'] ?? 0),
+            'dibayar'   => $dibayar,
+            'sisa'      => $sisa,
+            'tampil_sisa' => tagihan_tampil_sisa($db, $t),
+            'status'    => $dibayar <= 0 ? 'belum' : ($dibayar >= (float)$t['nominal'] ? 'lunas' : 'sebagian'),
+        ];
+        if (($jn && strtolower((string)($jn['key'] ?? '')) === 'tagihan_lain')
+            || strtolower($namaJenis) === 'tagihan lain') { $adaTl = true; }
+    }
+    /* Tagihan Lain dari saldo MINUS kas — tampil walau baris tagihannya belum pernah dibuat
+       (baris TL hanya tercipta saat Generate; jalur saldo/jurnal hanya memperbarui baris yang ada) */
+    if (!$adaTl) {
+        $saldoTl = saldo_kas_khusus_santri($db, 'Tagihan Lain-lain', $sid, $namaSantri);
+        if ($saldoTl < -0.01) {
+            $jnTl = null;
+            foreach ($db['jenis_tagihan'] as $jX) {
+                if (strtolower((string)($jX['key'] ?? '')) === 'tagihan_lain'
+                    || strtolower((string)($jX['nama'] ?? '')) === 'tagihan lain') { $jnTl = $jX; break; }
+            }
+            $utangTl = abs($saldoTl);
+            $rows[] = [
+                'label'   => $jnTl ? (string)$jnTl['nama'] : 'Tagihan Lain',
+                'jenis'   => $jnTl ? (string)$jnTl['nama'] : 'Tagihan Lain',
+                'periode' => db_periode_sekarang($db),
+                'nominal' => $utangTl,
+                'dibayar' => 0.0,
+                'sisa'    => $utangTl,
+                'tampil_sisa' => $utangTl,
+                'status'  => 'belum',
+            ];
+        }
+    }
+    usort($rows, function ($a, $b) {
+        $c = strcmp($a['periode'], $b['periode']);
+        return $c !== 0 ? $c : strcmp($a['label'], $b['label']);
+    });
+    return ['rows' => $rows, 'total' => array_sum(array_column($rows, 'tampil_sisa'))];
+}
+
 if ($p === 'surat-tagihan') {
     /* ---------- riwayat nomor terbit (untuk pilih ulang / info WA) ---------- */
     if ($method === 'GET' && $act === 'riwayat') {
@@ -6743,79 +6816,16 @@ if ($p === 'surat-tagihan') {
         if (!$raw) { fail('Santri tidak ditemukan', 404); }
         $s = santri_bersih($raw, $db);
 
-        /* semua tagihan sisa > 0 — termasuk jenis/custom apa pun ("tagihan lain" ikut bila ada saldonya) */
-        $bayarPer = [];
-        foreach ($db['pembayaran'] as $pb) {
-            $tid = (string)($pb['tagihan_id'] ?? '');
-            if ($tid === '') { continue; }
-            $bayarPer[$tid] = ($bayarPer[$tid] ?? 0.0) + (float)($pb['jumlah'] ?? 0);
-        }
-        $rows = [];
-        $adaTl = false;
-        $hariIniS = date('Y-m-d');
-        foreach ($db['tagihan'] as $t) {
-            if ((string)($t['santri_id'] ?? '') !== $sid) { continue; }
-            $sisa = max(0.0, (float)($t['nominal'] ?? 0) - ($bayarPer[(string)$t['id']] ?? 0.0));
-            if ($sisa <= 0) { continue; }
-            /* cicilan pecahan angsur yang belum jatuh tempo — jangan ditagih dulu */
-            $jtS = trim((string)($t['jatuh_tanggal'] ?? ''));
-            if ($jtS !== '' && kepulangan_cek_tgl($jtS) && $jtS > $hariIniS) { continue; }
-            $jn = find_by_id($db['jenis_tagihan'], (string)($t['jenis_id'] ?? ''));
-            $namaJenis = $jn ? (string)$jn['nama'] : 'Tagihan';
-            $periode   = (string)($t['periode'] ?? '');
-            /* label bulanan: "Infaq Wajib September" — sisanya nama jenis saja */
-            $label = tagihan_label($jn, $periode);
-            $dibayar = (float)($t['nominal'] ?? 0) - $sisa;
-            $rows[] = [
-                'label'     => $label,
-                'jenis'     => $namaJenis,
-                'periode'   => $periode,
-                'nominal'   => (float)($t['nominal'] ?? 0),
-                'dibayar'   => $dibayar,
-                'sisa'      => $sisa,
-                'tampil_sisa' => tagihan_tampil_sisa($db, $t),
-                'status'    => $dibayar <= 0 ? 'belum' : ($dibayar >= (float)$t['nominal'] ? 'lunas' : 'sebagian'),
-            ];
-            if (($jn && strtolower((string)($jn['key'] ?? '')) === 'tagihan_lain')
-                || strtolower($namaJenis) === 'tagihan lain') { $adaTl = true; }
-        }
-        /* Tagihan Lain dari saldo MINUS kas — tampil walau baris tagihannya belum pernah dibuat
-           (baris TL hanya tercipta saat Generate; jalur saldo/jurnal hanya memperbarui baris yang ada) */
-        if (!$adaTl) {
-            $saldoTl = saldo_kas_khusus_santri($db, 'Tagihan Lain-lain', $sid, (string)$s['nama']);
-            if ($saldoTl < -0.01) {
-                $jnTl = null;
-                foreach ($db['jenis_tagihan'] as $jX) {
-                    if (strtolower((string)($jX['key'] ?? '')) === 'tagihan_lain'
-                        || strtolower((string)($jX['nama'] ?? '')) === 'tagihan lain') { $jnTl = $jX; break; }
-                }
-                $utangTl = abs($saldoTl);
-                $rows[] = [
-                    'label'   => $jnTl ? (string)$jnTl['nama'] : 'Tagihan Lain',
-                    'jenis'   => $jnTl ? (string)$jnTl['nama'] : 'Tagihan Lain',
-                    'periode' => db_periode_sekarang($db),
-                    'nominal' => $utangTl,
-                    'dibayar' => 0.0,
-                    'sisa'    => $utangTl,
-                    'tampil_sisa' => $utangTl,
-                    'status'  => 'belum',
-                ];
-            }
-        }
-        usort($rows, function ($a, $b) {
-            $c = strcmp($a['periode'], $b['periode']);
-            return $c !== 0 ? $c : strcmp($a['label'], $b['label']);
-        });
-        /* total = jumlah yang HARUS dibayarkan sekarang (nominal angsuran bulan berjalan bila ada jadwal) */
-        $total = array_sum(array_column($rows, 'tampil_sisa'));
+        /* baris jatuh tempo — aturan baris sama dgn kekurangan kwitansi BKM */
+        $res = tagihan_jatuh_tempo_rows($db, $sid, (string)$s['nama']);
 
         out([
             'santri' => [
                 'id' => $s['id'], 'nis' => $s['nis'], 'nama' => $s['nama'],
                 'kelas' => $s['kelas'], 'no_wa' => $s['no_wa'], 'status' => $s['status'],
             ],
-            'rows'  => $rows,
-            'total' => $total,
+            'rows'  => $res['rows'],
+            'total' => $res['total'],
             'nomor' => surat_tagihan_nomor($db, false),
         ]);
     }
@@ -7038,24 +7048,18 @@ if ($p === 'kwitansi') {
             unset($g);
         }
 
-        /* kekurangan biaya pendidikan — sisa tagihan santri yang belum lunas (utk kwitansi BKM) */
-        $bayarPerTagihan = [];
-        foreach ($db['pembayaran'] as $pbK) {
-            $tidK = (string)($pbK['tagihan_id'] ?? '');
-            if ($tidK === '') { continue; }
-            $bayarPerTagihan[$tidK] = ($bayarPerTagihan[$tidK] ?? 0.0) + (float)($pbK['jumlah'] ?? 0);
-        }
+        /* kekurangan biaya pendidikan — sisa JATUH TEMPO santri, aturan baris
+           sama persis dgn Surat Tagihan (tagihan_jatuh_tempo_rows) supaya angka
+           di kwitansi = angka di surat tagihan; dikelompok per nama jenis */
         foreach ($groups as &$gK) {
             $sidK = (string)($gK['santri_id'] ?? '');
             if ($sidK === '') { continue; }
-            $perK = [];
-            foreach ($db['tagihan'] as $tK) {
-                if ((string)($tK['santri_id'] ?? '') !== $sidK) { continue; }
-                $sisaK = max(0.0, (float)($tK['nominal'] ?? 0) - ($bayarPerTagihan[(string)$tK['id']] ?? 0.0));
-                if ($sisaK <= 0) { continue; }
-                $jnK = find_by_id($db['jenis_tagihan'], (string)($tK['jenis_id'] ?? ''));
-                $nmK = $jnK ? (string)$jnK['nama'] : 'Tagihan';
-                $perK[$nmK] = ($perK[$nmK] ?? 0.0) + $sisaK;
+            $namaK = isset($santriById[$sidK]) ? (string)$santriById[$sidK]['nama'] : (string)$gK['nama'];
+            $resK  = tagihan_jatuh_tempo_rows($db, $sidK, $namaK);
+            $perK  = [];
+            foreach ($resK['rows'] as $rK) {
+                $nmK = (string)$rK['jenis'];
+                $perK[$nmK] = ($perK[$nmK] ?? 0.0) + (float)$rK['tampil_sisa'];
             }
             $listK = []; $totK = 0.0;
             foreach ($perK as $nm2 => $val2) { $listK[] = ['nama' => (string)$nm2, 'nominal' => (float)$val2]; $totK += $val2; }
