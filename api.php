@@ -6019,6 +6019,13 @@ if ($p === 'saldo-akun') {
         $carryAkun = (isset($db['saldo_awal_tahun']) && is_array($db['saldo_awal_tahun']))
             ? ($db['saldo_awal_tahun']['akun'] ?? []) : null;
         if ($carryAkun !== null) {
+            /* kunci carry tahun sebelumnya tanpa mutasi tahun ini (mis. baris bank/jurnal
+               lama) tetap harus jadi baris — saldo awal carry-nya jangan hilang */
+            foreach (array_keys($carryAkun) as $namaC) {
+                $namaC = trim((string)$namaC);
+                if ($namaC === '' || isset($rows[$namaC])) { continue; }
+                $rows[$namaC] = ['nama' => $namaC, 'saldo_awal' => 0.0, 'masuk' => 0.0, 'keluar' => 0.0];
+            }
             foreach (array_keys($rows) as $namaR) {
                 $tamb = (float)($carryAkun[$namaR] ?? 0.0);
                 if ($tamb != 0.0) { $rows[$namaR]['saldo_awal'] += $tamb; }
@@ -6595,6 +6602,10 @@ if ($p === 'saldo-bank') {
             /* tarik tunai yang dilakukan pengguna UPJ (lihat catatan di atas) */
             'riwayat_upj' => $riwayatUpj,
             'saldo_awal_bank' => $aw,
+            /* total saldo awal bank MENTAH (pengaturan.saldo_awal_bank) — tahun pertama
+               sama dgn $aw; tahun carry-over tetap memakai angka pembuka ini di tabel
+               Rekonsiliasi (baris 2), bukan saldo awal bank efektif carry */
+            'saldo_awal_bank_mentah' => (float)array_sum((array)($db['pengaturan']['saldo_awal_bank'] ?? [])),
             /* saldo awal efektif kas — hanya untuk tampilan tahun carry-over */
             'saldo_awal_cash'   => saldo_awal_cash($db),
             /* kas tunai saja — baris "Saldo awal kas tunai" di kartu & pra-isi modal
