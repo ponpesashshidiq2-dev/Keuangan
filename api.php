@@ -5976,11 +5976,13 @@ function wa_token_ok(array $db, string $token): bool {
  * SALDO AKUN PEMASUKAN — rekap saldo awal/masuk/keluar/akhir per akun
  * GET p=saldo-akun&dari=&sampai=
  * ========================================================= */
-if ($p === 'saldo-akun') {
-    if ($method === 'GET') {
-        $dari   = isset($_GET['dari']) ? (string)$_GET['dari'] : '';
-        $sampai = isset($_GET['sampai']) ? (string)$_GET['sampai'] : '';
 
+/**
+ * Rekap saldo per akun pemasukan — dipakai GET p=saldo-akun (dgn filter tanggal)
+ * & GET p=saldo-bank (TANPA filter → baris 3 tabel Rekonsiliasi, supaya selisihnya
+ * tidak berubah ikut filter tanggal dan nol tepat bila Jurnal & Buku Kas sinkron).
+ */
+function saldo_akun_rekap(array $db, string $dari, string $sampai): array {
         $rows = [];
         foreach (akun_pemasukan_list($db) as $nama) {
             $rows[$nama] = ['nama' => $nama, 'saldo_awal' => 0.0, 'masuk' => 0.0, 'keluar' => 0.0];
@@ -6051,7 +6053,7 @@ if ($p === 'saldo-akun') {
         }
         usort($list, function ($a, $b) { return strcasecmp($a['nama'], $b['nama']); });
 
-        out([
+        return [
             'dari'           => $dari,
             'sampai'         => $sampai,
             'list'           => $list,
@@ -6059,7 +6061,15 @@ if ($p === 'saldo-akun') {
             'total_masuk'       => array_sum(array_column($list, 'masuk')),
             'total_keluar'      => array_sum(array_column($list, 'keluar')),
             'total_saldo_akhir' => array_sum(array_column($list, 'saldo_akhir')),
-        ]);
+        ];
+}
+
+if ($p === 'saldo-akun') {
+    if ($method === 'GET') {
+        $dari   = isset($_GET['dari']) ? (string)$_GET['dari'] : '';
+        $sampai = isset($_GET['sampai']) ? (string)$_GET['sampai'] : '';
+
+        out(saldo_akun_rekap($db, $dari, $sampai));
     }
     fail('Method tidak diizinkan', 405);
 }
@@ -6614,6 +6624,15 @@ if ($p === 'saldo-bank') {
             /* saldo awal akun pemasukan (Kelola Akun) — jembatan kartu kanal → kartu Saldo Akhir,
                dipakai tabel Rekonsiliasi di halaman Saldo Akun Pemasukan */
             'saldo_awal_akun_pemasukan' => saldo_awal_akun_pemasukan($db),
+            /* Saldo Akhir SELURUH periode (tanpa filter tanggal) — baris 3 tabel
+               Rekonsiliasi memakai angka ini supaya selisihnya tidak ikut berubah
+               saat admin memfilter tanggal di bawah (dipakai juga utk kunci
+               penyebab selisih di bawah) */
+            'total_saldo_akhir' => saldo_akun_rekap($db, '', '')['total_saldo_akhir'],
+            /* rincian penyebab selisih Rekonsiliasi (baris 3 − 1 − 2) — hanya relevan
+               bila selisihnya ≠ 0; tiap baris = kontribusi kelompok baris Jurnal &
+               Buku Kas yang tidak sinkron, jumlahnya persis = selisih */
+            'selisih_penyebab' => selisih_penyebab($db, db_tahun()),
             /* true → tahun > 2026, saldo awal bank/kas otomatis dari saldo akhir tahun sebelumnya */
             'carry'   => isset($db['saldo_awal_tahun']) && is_array($db['saldo_awal_tahun']),
         ]);

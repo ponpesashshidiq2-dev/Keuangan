@@ -3435,17 +3435,63 @@ async function pageSaldoAkun() {
   const rekJelas    = rekAwKk + (rekCarry ? 0 : rekAwAkun) - rekAwKas
                     - (rekCarry ? rekAwBankMentah : rekAwBank) - upjKeluar;   /* baris 2 */
   const rekSalAkhir = rekBankCash + rekJelas;                     /* baris 1 + 2 */
+  /* baris 3 = Saldo Akhir SELURUH periode (bk.total_saldo_akhir — tanpa filter tanggal)
+     supaya Rekonsiliasi tidak berubah ikut filter & selisihnya nol bila Jurnal dan
+     Buku Kas sinkron; data.total_saldo_akhir (ikut filter) hanya cadangan lama */
+  const rekBaris3  = Number(bk.total_saldo_akhir ?? data.total_saldo_akhir) || 0;
   /* selisih = baris 3 − baris 1 − baris 2 (sesuai label) — positif = Saldo Akhir melebihi baris 1+2 */
-  const rekSelisih  = Math.round((Number(data.total_saldo_akhir) || 0) - rekSalAkhir);
+  const rekSelisih  = Math.round(rekBaris3 - rekSalAkhir);
   const rekOk = rekSelisih === 0;
   const rekHl = rekOk ? 'var(--gold)' : 'var(--red)';
+
+  /* ---------- Rincian penyebab selisih (hanya bila selisih ≠ 0) ----------
+     tiap baris dari server = kontribusi kelompok baris Jurnal & Buku Kas yang
+     tidak sinkron; jumlah seluruh baris dipaksa persis = selisih di atas */
+  let rekPen = [];
+  if (!rekOk) {
+    const bulat = v => Math.round(Number(v) || 0);
+    rekPen = (Array.isArray(bk.selisih_penyebab) ? bk.selisih_penyebab : [])
+      .map(p => ({
+        ket: String((p && p.ket) || ''),
+        jumlah: Number(p && p.jumlah) || 0,
+        nilai: bulat(p && p.nilai),
+        anak: (Array.isArray(p && p.anak) ? p.anak : [])
+          .map(a => ({ ket: String((a && a.ket) || ''), jumlah: Number(a && a.jumlah) || 0, nilai: bulat(a && a.nilai) }))
+          .filter(a => a.nilai !== 0 || a.jumlah),
+      }))
+      .filter(p => p.nilai !== 0 || p.jumlah);
+    const jumlahPen = rekPen.reduce((a, p) => a + p.nilai, 0);
+    const sisa = rekSelisih - jumlahPen;
+    if (sisa !== 0) rekPen.push({ ket: 'Sisa lainnya (tidak terdeteksi)', jumlah: 0, nilai: sisa, anak: [] });
+  }
+  const rekPenTabel = rekPen.length ? `
+    <div class="table-wrap"><table>
+      <thead><tr><th class="num" style="width:40px">NO</th><th>Rincian penyebab selisih</th><th class="num" style="width:170px">Nilai</th></tr></thead>
+      <tbody>${rekPen.map((p, i) => `
+        <tr>
+          <td class="num muted">${i + 1}</td>
+          <td>${esc(p.ket)}${p.jumlah ? ` <span class="muted">(${p.jumlah} baris)</span>` : ''}</td>
+          <td class="num ${p.nilai < 0 ? 'neg' : 'pos'}">${fmt(p.nilai)}</td>
+        </tr>
+        ${p.anak.map(a => `
+        <tr>
+          <td class="num muted"></td>
+          <td class="muted" style="padding-left:22px">· ${esc(a.ket)}${a.jumlah ? ` (${a.jumlah} baris)` : ''}</td>
+          <td class="num muted ${a.nilai < 0 ? 'neg' : 'pos'}">${fmt(a.nilai)}</td>
+        </tr>`).join('')}`).join('')}</tbody>
+      <tfoot><tr style="background:var(--surface-2)">
+        <td colspan="2"><strong>Jumlah = Selisih di atas</strong></td>
+        <td class="num"><strong>${fmt(rekSelisih)}</strong></td>
+      </tr></tfoot>
+    </table></div>
+    <p class="hint muted">UPJ = jurnal/buku kas yang dicatat halaman Kas Khusus Keluar (UPJ) tanpa pasangan · Jurnal tanpa buku kas = mutasi jurnal yang belum ada barisnya di Buku Kas · Beda nominal = pasangan jurnal &amp; Buku Kas dengan angka berbeda · Buku kas tanpa jurnal = baris Buku Kas (data lama/manual) belum tercatat di Jurnal — rinciannya per kategori transaksi. Perbaiki dengan menyeimbangkan Jurnal &amp; Buku Kas (mis. hapus/ubah baris yang dobel atau catat ulang yang belum ada pasangannya).</p>` : '';
 
   const rekTabel = `<div class="table-wrap"><table>
     <thead><tr><th class="num" style="width:40px">NO</th><th>Keterangan</th><th class="num" style="width:170px">Nilai</th></tr></thead>
     <tbody>
       <tr><td class="num muted">1</td><td>Jumlah Saldo Bank (BRI + BSI + BPD) + Saldo CASH</td><td class="num">${fmt(rekBankCash)}</td></tr>
       <tr><td class="num muted">2</td><td>Penjelas selisih — lihat catatan di bawah</td><td class="num">${fmt(rekJelas)}</td></tr>
-      <tr><td class="num muted">3</td><td>Saldo Akhir — kartu di bawah & Laporan Saldo Keuangan</td><td class="num"><strong>${fmt(data.total_saldo_akhir)}</strong></td></tr>
+      <tr><td class="num muted">3</td><td>Saldo Akhir — seluruh periode (Laporan Saldo Keuangan)</td><td class="num"><strong>${fmt(rekBaris3)}</strong></td></tr>
     </tbody>
     <tfoot><tr style="background:${rekOk ? 'var(--green-100)' : 'var(--red-soft)'}">
       <td style="color:${rekHl}"></td>
@@ -3480,7 +3526,7 @@ async function pageSaldoAkun() {
   const rekRincian2 = rekCarry
     ? `saldo awal kas khusus ${fmt(rekAwKk)} − saldo awal kas tunai ${fmt(rekAwKas)} − saldo awal bank (mentah, angka pembuka tahun pertama) ${fmt(rekAwBankMentah)}${upjKeluar ? ` − pengeluaran dicatat UPJ ${fmt(upjKeluar)}` : ''}`
     : `saldo awal kas khusus ${fmt(rekAwKk)} + saldo awal akun pemasukan ${fmt(rekAwAkun)} − saldo awal kas tunai ${fmt(rekAwKas)} − saldo awal bank ${fmt(rekAwBank)}${upjKeluar ? ` − pengeluaran dicatat UPJ ${fmt(upjKeluar)}` : ''}`;
-  const rekCatatan = `Kenapa baris 1 belum sama dengan baris 3: kartu <strong>Bank + CASH</strong> memuat <strong>saldo awal kas tunai</strong> & <strong>saldo awal bank</strong> beserta seluruh mutasi kas — termasuk setoran & pengeluaran <strong>kas khusus</strong> yang seluruhnya dicatat lewat <strong>Cas</strong>, sehingga ikut menambah/mengurangi Saldo CASH — tetapi <strong>tidak</strong> memuat <strong>saldo awal kas khusus</strong> (uang saku, tabungan & tagihan lain — angka pembuka di kolom Data Santri, bukan kas fisik) dan <strong>tidak</strong> memuat <strong>pengeluaran yang dicatat lewat halaman UPJ</strong> (kecuali Tarik Tunai UPJ — nilainya dikembalikan ke Saldo CASH). Kartu <strong>Saldo Akhir</strong> (Laporan Saldo Keuangan) justru memuat <strong>saldo awal akun pemasukan</strong> & <strong>saldo awal kas khusus</strong>.${rekCarry ? ' Pada tahun carry-over, saldo awal akun pemasukan tidak dihitung terpisah karena sudah terkandung di saldo awal carry (Laporan & kas), dan saldo awal bank memakai <strong>nilai mentah</strong> angka pembuka tahun pertama.' : ''} Baris 2 adalah selisih komponen itu: ${rekRincian2} = <strong>${fmt(rekJelas)}</strong>. Baris 1 + 2 = baris 3, jadi <strong>selisihnya 0</strong> — kedua kartu sudah seimbang.`;
+  const rekCatatan = `Kenapa baris 1 belum sama dengan baris 3: kartu <strong>Bank + CASH</strong> memuat <strong>saldo awal kas tunai</strong> & <strong>saldo awal bank</strong> beserta seluruh mutasi kas — termasuk setoran & pengeluaran <strong>kas khusus</strong> yang seluruhnya dicatat lewat <strong>Cas</strong>, sehingga ikut menambah/mengurangi Saldo CASH — tetapi <strong>tidak</strong> memuat <strong>saldo awal kas khusus</strong> (uang saku, tabungan & tagihan lain — angka pembuka di kolom Data Santri, bukan kas fisik) dan <strong>tidak</strong> memuat <strong>pengeluaran yang dicatat lewat halaman UPJ</strong> (kecuali Tarik Tunai UPJ — nilainya dikembalikan ke Saldo CASH). Kartu <strong>Saldo Akhir</strong> (Laporan Saldo Keuangan) justru memuat <strong>saldo awal akun pemasukan</strong> & <strong>saldo awal kas khusus</strong>.${rekCarry ? ' Pada tahun carry-over, saldo awal akun pemasukan tidak dihitung terpisah karena sudah terkandung di saldo awal carry (Laporan & kas), dan saldo awal bank memakai <strong>nilai mentah</strong> angka pembuka tahun pertama.' : ''} Baris 2 adalah selisih komponen itu: ${rekRincian2} = <strong>${fmt(rekJelas)}</strong>. Baris 1 + 2 = baris 3, jadi <strong>selisihnya 0</strong> — kedua kartu sudah seimbang. Tabel ini selalu memakai <strong>seluruh periode</strong> (baris 3 tidak ikut filter tanggal di bawah) supaya selisihnya nol tepat bila <strong>Jurnal &amp; Buku Kas sinkron</strong>; bila tetap ≠ 0, rincian penyebabnya tertulis tepat di bawah tabel.`;
 
   const kartuBank = [
     ...banks.map(b => `
@@ -3518,9 +3564,10 @@ async function pageSaldoAkun() {
       </div>
       <div class="card-head" style="border-top:1px solid var(--border)"><div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap"><h3>Rincian Saldo CASH</h3><button type="button" class="btn btn-sm no-print" data-sec="rincian"></button></div><span class="muted">saldo awal kas tunai + Pemasukan Cas + Tarik Tunai Bank − pengeluaran admin − Tarik Tunai UPJ</span></div>
       <div class="card-pad" id="sec-rincian">${rincianCashTabel}</div>
-      <div class="card-head" style="border-top:1px solid var(--border)"><div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap"><h3>Rekonsiliasi — Bank + Cash vs Saldo Akhir</h3><button type="button" class="btn btn-sm no-print" data-sec="rekonsiliasi"></button></div><span class="muted">selisih harus 0</span></div>
+      <div class="card-head" style="border-top:1px solid var(--border)"><div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap"><h3>Rekonsiliasi — Bank + Cash vs Saldo Akhir</h3><button type="button" class="btn btn-sm no-print" data-sec="rekonsiliasi"></button></div><span class="muted">selisih harus 0 · seluruh periode (tidak ikut filter tanggal)</span></div>
       <div class="card-pad" id="sec-rekonsiliasi">
         ${rekTabel}
+        ${rekPenTabel}
         <p class="hint muted">${rekCatatan}</p>
       </div>
       ${riwayat.length ? `
@@ -3657,7 +3704,7 @@ async function pageSaldoAkun() {
       ['REKONSILIASI — BANK + CASH vs SALDO AKHIR', 'Nilai'],
       [1, 'Jumlah Saldo Bank + Saldo CASH', rekBankCash],
       [2, 'Penjelas selisih', rekJelas],
-      [3, 'Saldo Akhir (kartu & Laporan Saldo)', data.total_saldo_akhir],
+      [3, 'Saldo Akhir (seluruh periode — Laporan Saldo)', rekBaris3],
       ['Selisih (harus 0)', rekSelisih],
       ['rincian baris 2: saldo awal kas khusus', rekAwKk],
       ...(rekCarry
@@ -3667,6 +3714,11 @@ async function pageSaldoAkun() {
            ['rincian baris 2: - saldo awal kas tunai', -rekAwKas],
            ['rincian baris 2: - saldo awal bank', -rekAwBank]]),
       ['rincian baris 2: - pengeluaran dicatat UPJ (dikembalikan ke Saldo CASH)', -upjKeluar],
+      ...rekPen.flatMap((p, i) => [
+        ['penyebab selisih ' + (i + 1) + ': ' + p.ket + (p.jumlah ? ' (' + p.jumlah + ' baris)' : ''), p.nilai],
+        ...p.anak.map(a => ['penyebab selisih ' + (i + 1) + ' · ' + a.ket + (a.jumlah ? ' (' + a.jumlah + ' baris)' : ''), a.nilai]),
+      ]),
+      ...(rekPen.length ? [['penyebab selisih: jumlah (sama dgn Selisih)', rekSelisih]] : []),
       [],
       ['NO', 'Nama Akun', 'Saldo Awal', 'Masuk', 'Keluar', 'Saldo Akhir'],
       ...list.map((r, i) => [i + 1, r.nama, r.saldo_awal, r.masuk, r.keluar, r.saldo_akhir])
