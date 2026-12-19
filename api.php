@@ -6629,6 +6629,12 @@ if ($p === 'saldo-bank') {
                saat admin memfilter tanggal di bawah (dipakai juga utk kunci
                penyebab selisih di bawah) */
             'total_saldo_akhir' => saldo_akun_rekap($db, '', '')['total_saldo_akhir'],
+            /* total tarik tunai kas admin (transaksi tipe=setor-admin, TANPA baris
+               jurnal) sejak tahun pertama s/d tahun aktif — hanya mengurangi Saldo
+               CASH (baris 1) tanpa mengurangi Saldo Akhir (baris 3), jadi
+               DITAMBAHKAN ke baris 2 "Penjelas selisih" supaya Selisih Rekonsiliasi
+               tetap 0 (lihat tarik_tunai_admin_total di db.php) */
+            'tarik_tunai_admin' => tarik_tunai_admin_total($db, db_tahun()),
             /* rincian penyebab selisih Rekonsiliasi (baris 3 − 1 − 2) — hanya relevan
                bila selisihnya ≠ 0; tiap baris = kontribusi kelompok baris Jurnal &
                Buku Kas yang tidak sinkron, jumlahnya persis = selisih; tiap baris

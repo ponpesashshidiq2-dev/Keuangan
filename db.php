@@ -1340,15 +1340,66 @@ function saldo_bank_cash(array $db): array {
 }
 
 /* =========================================================
+ * TOTAL TARIK TUNAI KAS ADMIN (tahun pertama s/d tahun aktif)
+ *   Tarik tunai dari kas admin (halaman UPJ) hanya baris transaksi
+ *   tipe=setor-admin — TANPA baris jurnal — jadi mengurangi Saldo CASH
+ *   (baris 1 tabel Rekonsiliasi) tetapi TIDAK mengurangi Saldo Akhir
+ *   (baris 3, basis jurnal). Angka ini DITAMBAHKAN ke baris 2
+ *   "Penjelas selisih" supaya Selisih tetap 0.
+ *   Baris jurnal tarik tunai di data lama (sumber_dana kosong → tidak ikut
+ *   baris 3) ikut terhitung lewat transaksi pasangannya; bila jurnal
+ *   pasangannya memang ikut dihitung baris 3, efeknya saling menghapus
+ *   sehingga tidak dihitung dua kali.
+ * ========================================================= */
+function tarik_tunai_admin_total(array $db, int $tahun): float {
+    $t = 0.0;
+    for ($y = TAHUN_PERTAMA; $y <= $tahun; $y++) {
+        $d = ($y === $tahun) ? $db : db_baca($y);
+        $jById = null;
+        foreach ((array)($d['transaksi'] ?? []) as $x) {
+            if ((string)($x['tipe'] ?? '') !== 'setor-admin') { continue; }
+            $kon = (float)($x['jumlah'] ?? 0);          /* transaksi keluar → baris 1 turun */
+            $ref = (string)($x['ref'] ?? '');
+            if ($ref !== '') {
+                if ($jById === null) {
+                    $jById = [];
+                    foreach ((array)($d['jurnal'] ?? []) as $jj) { $jById[(string)($jj['id'] ?? '')] = $jj; }
+                }
+                $j = $jById[$ref] ?? null;
+                if (is_array($j)) {
+                    $nn   = (float)($j['nominal'] ?? 0);
+                    $netJ = (($j['arah'] ?? 'masuk') === 'keluar') ? -$nn : $nn;
+                    if (($j['arah'] ?? 'masuk') === 'keluar') {
+                        $akunJ = trim((string)($j['sumber_dana'] ?? ''));
+                    } else {
+                        $akunJ = trim((string)($j['akun'] ?? ''));
+                        if ($akunJ === '') { $akunJ = akun_dari_tagihan((string)($j['tagihan_jenis'] ?? ''), $d); }
+                    }
+                    /* kontribusi tarik thd selisih = efek baris 3 (jurnal ikut dihitung
+                       → netJ) − efek baris 1 (transaksi keluar → −n) = n + netJ.
+                       Jurnal sumber_dana kosong (tak ikut baris 3) → tetap n. */
+                    if ($akunJ !== '') { $kon += $netJ; }
+                }
+            }
+            $t += $kon;
+        }
+    }
+    return $t;
+}
+
+/* =========================================================
  * RINCIAN PENYEBAB SELISIH TABEL REKONSILIASI
  *   baris 3 (Saldo Akhir) dihitung dari JURNAL, baris 1 (Bank + CASH)
  *   dari BUKU KAS (transaksi) — keduanya SELURUH periode (tanpa filter),
  *   jadi selisihnya 0 tepat bila Jurnal & Buku Kas sinkron.
- *   Secara aljabar: selisih = Σ tahun (net jurnal berakun − net transaksi),
- *   sehingga tiap baris penyebab di bawah = kontribusi satu kelompok baris
- *   yang tidak sinkron (nilai positif MENAMBAH selisih):
- *     UPJ                    — jurnal pencatat=upj / tipe=setor-admin & tarik
- *                              tunai dari kas admin tanpa pasangan
+ *   Secara aljabar: selisih = Σ tahun (net jurnal berakun − net transaksi)
+ *   − total tarik tunai kas admin (baris 2), sehingga tiap baris penyebab di
+ *   bawah = kontribusi satu kelompok baris yang tidak sinkron (nilai positif
+ *   MENAMBAH selisih):
+ *     UPJ                    — jurnal pencatat=upj tanpa pasangan. Tarik tunai
+ *                              kas admin (transaksi tipe=setor-admin) DIKECUALIKAN
+ *                              — sudah dijelaskan di baris 2 lewat
+ *                              tarik_tunai_admin_total()
  *     Jurnal tanpa buku kas  — jurnal berakun tanpa baris transaksi
  *     Beda nominal …         — pasangan jurnal↔transaksi dgn nominal berbeda
  *     Buku kas tanpa jurnal  — baris transaksi tanpa jurnal (+ anak per kategori)
@@ -1408,6 +1459,18 @@ function selisih_penyebab(array $db, int $tahun): array {
 
             $idx = $trxByRef[(string)($x['id'] ?? '')] ?? [];
             $i   = array_shift($idx);
+            if ($i !== null) { $trxByRef[(string)($x['id'] ?? '')] = $idx; $pasang[$i] = true; }
+
+            /* tarik tunai kas admin: hanya baris transaksi (tipe=setor-admin) yang
+               mengurangi Saldo CASH, dijelaskan di baris 2 Rekonsiliasi — bukan penyebab;
+               jurnal lamanya (sumber_dana kosong, tak ikut baris 3) ikut dilewati —
+               tandanya boleh ada di jurnal maupun di transaksi pasangannya */
+            $tarikX = (string)($x['tipe'] ?? '') === 'setor-admin';
+            if (!$tarikX && $i !== null) {
+                $tt = (array)($d['transaksi'][$i] ?? []);
+                $tarikX = (string)($tt['tipe'] ?? '') === 'setor-admin';
+            }
+            if ($tarikX) { continue; }
 
             /* label rincian jurnal: No BKM/BKK · akun [← sumber dana] · keterangan */
             $no   = trim((string)($x['no_bkm'] ?? ''));
@@ -1427,8 +1490,6 @@ function selisih_penyebab(array $db, int $tahun): array {
             $tglX = (string)($x['tanggal'] ?? '');
 
             if ($i !== null) {
-                $trxByRef[(string)($x['id'] ?? '')] = $idx;
-                $pasang[$i] = true;
                 $t   = (array)($d['transaksi'][$i] ?? []);
                 $tn  = (($t['jenis'] ?? '') === 'masuk') ? (float)($t['jumlah'] ?? 0) : -(float)($t['jumlah'] ?? 0);
                 $kon = ($akunX !== '' ? $net : 0.0) - $tn;
@@ -1452,16 +1513,14 @@ function selisih_penyebab(array $db, int $tahun): array {
         }
         foreach ((array)($d['transaksi'] ?? []) as $i => $t) {
             if (isset($pasang[$i])) { continue; }
+            /* tarik tunai kas admin (tipe=setor-admin) — hanya mengurangi Saldo CASH,
+               dijelaskan di baris 2 Rekonsiliasi (tarik_tunai_admin_total) → bukan penyebab */
+            if ((string)($t['tipe'] ?? '') === 'setor-admin') { continue; }
             $n   = (float)($t['jumlah'] ?? 0);
             $kon = -((($t['jenis'] ?? '') === 'masuk') ? $n : -$n);
             $tgl = (string)($t['tanggal'] ?? '');
             $ket = trim((string)($t['keterangan'] ?? ''));
             if ($ket === '') { $ket = (string)($t['id'] ?? ''); }
-            if ((string)($t['tipe'] ?? '') === 'setor-admin') {   /* tarik tunai dari kas admin */
-                $upj['nilai'] += $kon; $upj['jumlah']++;
-                $catat($upj, $tgl, $ket, $kon);
-                continue;
-            }
             $trx['nilai'] += $kon; $trx['jumlah']++;
             $catat($trx, $tgl, $ket, $kon);
             $kid = (string)($t['kategori_id'] ?? '');
