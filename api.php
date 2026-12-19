@@ -6631,7 +6631,9 @@ if ($p === 'saldo-bank') {
             'total_saldo_akhir' => saldo_akun_rekap($db, '', '')['total_saldo_akhir'],
             /* rincian penyebab selisih Rekonsiliasi (baris 3 − 1 − 2) — hanya relevan
                bila selisihnya ≠ 0; tiap baris = kontribusi kelompok baris Jurnal &
-               Buku Kas yang tidak sinkron, jumlahnya persis = selisih */
+               Buku Kas yang tidak sinkron, jumlahnya persis = selisih; tiap baris
+               juga membawa rinci[] {tanggal, ket, nilai} per baris asli (dibuka
+               lewat tombol "detail") + potong (baris rincian yang dipotong) */
             'selisih_penyebab' => selisih_penyebab($db, db_tahun()),
             /* true → tahun > 2026, saldo awal bank/kas otomatis dari saldo akhir tahun sebelumnya */
             'carry'   => isset($db['saldo_awal_tahun']) && is_array($db['saldo_awal_tahun']),

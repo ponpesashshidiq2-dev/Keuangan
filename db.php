@@ -1353,17 +1353,34 @@ function saldo_bank_cash(array $db): array {
  *     Beda nominal …         — pasangan jurnal↔transaksi dgn nominal berbeda
  *     Buku kas tanpa jurnal  — baris transaksi tanpa jurnal (+ anak per kategori)
  *   Jumlah seluruh baris (dibulatkan) = selisih Rekonsiliasi.
+ *   Tiap baris juga membawa 'rinci[]' (tanggal · keterangan · nominal per baris
+ *   asli) agar penyebabnya bisa dibuka sampai ke barisnya — 'potong' = jumlah
+ *   baris rincian yang tidak dikirim (batas payload 500/kelompok).
  * ========================================================= */
 function selisih_penyebab(array $db, int $tahun): array {
     $namaKat = [];
     foreach ((array)($db['kategori'] ?? []) as $k) {
         $namaKat[(string)($k['id'] ?? '')] = (string)($k['nama'] ?? '');
     }
-    $upj    = ['nilai' => 0.0, 'jumlah' => 0];   /* halaman Kas Khusus Keluar (UPJ) */
-    $jurnal = ['nilai' => 0.0, 'jumlah' => 0];   /* jurnal berakun tanpa buku kas   */
-    $beda   = ['nilai' => 0.0, 'jumlah' => 0];   /* pasangan dgn nominal berbeda    */
-    $trx    = ['nilai' => 0.0, 'jumlah' => 0];   /* buku kas tanpa jurnal (induk)   */
+    $kosong = ['nilai' => 0.0, 'jumlah' => 0, 'rinci' => [], 'potong' => 0];
+    $upj    = $jurnal = $beda = $trx = $kosong;
     $kat    = [];                                /* anak: per kategori transaksi    */
+
+    /* Rincian tiap baris penyebab: {tanggal, ket, nilai} — nilai = kontribusi baris
+       tsb thd selisih (positif MENAMBAH selisih). $MAKS membatasi payload/kelompok;
+       baris yang dipotong dihitung di 'potong' (tampil sebagai catatan). */
+    $MAKS = 500;
+    $catat = function (array &$v, string $tgl, string $ket, float $kon) use ($MAKS) {
+        if (count($v['rinci']) >= $MAKS) { $v['potong']++; return; }
+        $v['rinci'][] = ['tanggal' => $tgl, 'ket' => $ket, 'nilai' => $kon];
+    };
+    $angka = function (float $v): string { return number_format($v, 0, ',', '.'); };
+    $urutRinci = function (array &$r) {
+        usort($r, function ($a, $b) {
+            $c = abs($b['nilai']) <=> abs($a['nilai']);
+            return $c !== 0 ? $c : strcmp($a['tanggal'], $b['tanggal']);
+        });
+    };
 
     for ($y = TAHUN_PERTAMA; $y <= $tahun; $y++) {
         $d = ($y === $tahun) ? $db : db_baca($y);
@@ -1391,37 +1408,70 @@ function selisih_penyebab(array $db, int $tahun): array {
 
             $idx = $trxByRef[(string)($x['id'] ?? '')] ?? [];
             $i   = array_shift($idx);
+
+            /* label rincian jurnal: No BKM/BKK · akun [← sumber dana] · keterangan */
+            $no   = trim((string)($x['no_bkm'] ?? ''));
+            if ($no === '') { $no = trim((string)($x['no_bkk'] ?? '')); }
+            if ($no === '') { $no = (string)($x['id'] ?? ''); }
+            $akunJ = trim((string)($x['akun'] ?? ''));
+            if (($x['arah'] ?? 'masuk') === 'keluar') {
+                $bagian = ($akunJ !== '' && $akunX !== '') ? $akunJ . ' ← ' . $akunX
+                        : ($akunX !== '' ? $akunX : $akunJ);
+            } else {
+                $bagian = $akunX;
+            }
+            $ketJ = $no;
+            if ($bagian !== '') { $ketJ .= ' · ' . $bagian; }
+            $ketX = trim((string)($x['keterangan'] ?? ''));
+            if ($ketX !== '') { $ketJ .= ' · ' . $ketX; }
+            $tglX = (string)($x['tanggal'] ?? '');
+
             if ($i !== null) {
                 $trxByRef[(string)($x['id'] ?? '')] = $idx;
                 $pasang[$i] = true;
                 $t   = (array)($d['transaksi'][$i] ?? []);
                 $tn  = (($t['jenis'] ?? '') === 'masuk') ? (float)($t['jumlah'] ?? 0) : -(float)($t['jumlah'] ?? 0);
                 $kon = ($akunX !== '' ? $net : 0.0) - $tn;
-                if (abs($kon) >= 0.005) { $beda['nilai'] += $kon; $beda['jumlah']++; }
+                if (abs($kon) >= 0.005) {
+                    $beda['nilai'] += $kon; $beda['jumlah']++;
+                    $ketB = $ketJ . ' — jurnal ' . $angka($net) . ' vs buku kas ' . $angka($tn);
+                    $ketT = trim((string)($t['keterangan'] ?? ''));
+                    if ($ketT !== '' && stripos($ketB, $ketT) === false) { $ketB .= ' · ' . $ketT; }
+                    $catat($beda, $tglX !== '' ? $tglX : (string)($t['tanggal'] ?? ''), $ketB, $kon);
+                }
                 continue;
             }
             if ($akunX === '') { continue; }     /* tanpa akun & tanpa buku kas → net 0 */
             if ((string)($x['pencatat'] ?? '') === 'upj' || (string)($x['tipe'] ?? '') === 'setor-admin') {
                 $upj['nilai'] += $net; $upj['jumlah']++;
+                $catat($upj, $tglX, $ketJ, $net);
             } else {
                 $jurnal['nilai'] += $net; $jurnal['jumlah']++;
+                $catat($jurnal, $tglX, $ketJ, $net);
             }
         }
         foreach ((array)($d['transaksi'] ?? []) as $i => $t) {
             if (isset($pasang[$i])) { continue; }
             $n   = (float)($t['jumlah'] ?? 0);
             $kon = -((($t['jenis'] ?? '') === 'masuk') ? $n : -$n);
+            $tgl = (string)($t['tanggal'] ?? '');
+            $ket = trim((string)($t['keterangan'] ?? ''));
+            if ($ket === '') { $ket = (string)($t['id'] ?? ''); }
             if ((string)($t['tipe'] ?? '') === 'setor-admin') {   /* tarik tunai dari kas admin */
                 $upj['nilai'] += $kon; $upj['jumlah']++;
+                $catat($upj, $tgl, $ket, $kon);
                 continue;
             }
             $trx['nilai'] += $kon; $trx['jumlah']++;
+            $catat($trx, $tgl, $ket, $kon);
             $kid = (string)($t['kategori_id'] ?? '');
             if (!isset($kat[$kid])) {
                 $kat[$kid] = ['nama' => $kid === '' ? 'Tanpa kategori'
-                    : ($namaKat[$kid] ?? ('Kategori ' . $kid)), 'nilai' => 0.0, 'jumlah' => 0];
+                    : ($namaKat[$kid] ?? ('Kategori ' . $kid)), 'nilai' => 0.0, 'jumlah' => 0,
+                    'rinci' => [], 'potong' => 0];
             }
             $kat[$kid]['nilai'] += $kon; $kat[$kid]['jumlah']++;
+            $catat($kat[$kid], $tgl, $ket, $kon);
         }
     }
 
@@ -1429,15 +1479,20 @@ function selisih_penyebab(array $db, int $tahun): array {
     $tambah = function (string $ket, array $v, array $anak = []) use (&$baris) {
         if ((int)$v['jumlah'] === 0 && abs($v['nilai']) < 0.005) { return; }
         $baris[] = ['ket' => $ket, 'nilai' => (int)round($v['nilai']),
-                    'jumlah' => (int)$v['jumlah'], 'anak' => $anak];
+                    'jumlah' => (int)$v['jumlah'], 'rinci' => $v['rinci'],
+                    'potong' => (int)$v['potong'], 'anak' => $anak];
     };
     $anakKat = [];
     foreach ($kat as $k) {
         if ((int)$k['jumlah'] === 0 && abs($k['nilai']) < 0.005) { continue; }
-        $anakKat[] = ['ket' => $k['nama'], 'nilai' => (int)round($k['nilai']), 'jumlah' => (int)$k['jumlah']];
+        $urutRinci($k['rinci']);
+        $anakKat[] = ['ket' => $k['nama'], 'nilai' => (int)round($k['nilai']), 'jumlah' => (int)$k['jumlah'],
+                      'rinci' => $k['rinci'], 'potong' => (int)$k['potong']];
     }
     usort($anakKat, function ($a, $b) { return abs($b['nilai']) <=> abs($a['nilai']); });
 
+    $urutRinci($upj['rinci']);   $urutRinci($jurnal['rinci']);
+    $urutRinci($beda['rinci']);  $urutRinci($trx['rinci']);
     $tambah('UPJ', $upj);
     $tambah('Jurnal tanpa buku kas', $jurnal);
     $tambah('Beda nominal jurnal vs buku kas', $beda);

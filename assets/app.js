@@ -3446,45 +3446,66 @@ async function pageSaldoAkun() {
 
   /* ---------- Rincian penyebab selisih (hanya bila selisih ≠ 0) ----------
      tiap baris dari server = kontribusi kelompok baris Jurnal & Buku Kas yang
-     tidak sinkron; jumlah seluruh baris dipaksa persis = selisih di atas */
+     tidak sinkron; jumlah seluruh baris dipaksa persis = selisih di atas.
+     tiap baris membawa rinci[] (tanggal · keterangan · nominal per baris asli)
+     yang dibuka lewat tombol "detail" di sampingnya */
   let rekPen = [];
   if (!rekOk) {
     const bulat = v => Math.round(Number(v) || 0);
+    const rinciOf = o => (Array.isArray(o && o.rinci) ? o.rinci : [])
+      .map(r => ({ tanggal: String((r && r.tanggal) || ''), ket: String((r && r.ket) || ''), nilai: bulat(r && r.nilai) }))
+      .filter(r => r.ket !== '' || r.nilai !== 0);
     rekPen = (Array.isArray(bk.selisih_penyebab) ? bk.selisih_penyebab : [])
       .map(p => ({
         ket: String((p && p.ket) || ''),
         jumlah: Number(p && p.jumlah) || 0,
         nilai: bulat(p && p.nilai),
+        potong: Number(p && p.potong) || 0,
+        rinci: rinciOf(p),
         anak: (Array.isArray(p && p.anak) ? p.anak : [])
-          .map(a => ({ ket: String((a && a.ket) || ''), jumlah: Number(a && a.jumlah) || 0, nilai: bulat(a && a.nilai) }))
+          .map(a => ({ ket: String((a && a.ket) || ''), jumlah: Number(a && a.jumlah) || 0, nilai: bulat(a && a.nilai),
+                      potong: Number(a && a.potong) || 0, rinci: rinciOf(a) }))
           .filter(a => a.nilai !== 0 || a.jumlah),
       }))
       .filter(p => p.nilai !== 0 || p.jumlah);
     const jumlahPen = rekPen.reduce((a, p) => a + p.nilai, 0);
     const sisa = rekSelisih - jumlahPen;
-    if (sisa !== 0) rekPen.push({ ket: 'Sisa lainnya (tidak terdeteksi)', jumlah: 0, nilai: sisa, anak: [] });
+    if (sisa !== 0) rekPen.push({ ket: 'Sisa lainnya (tidak terdeteksi)', jumlah: 0, nilai: sisa, potong: 0, rinci: [], anak: [] });
   }
+  /* satu baris kelompok/anak + baris rincian tersembunyi (tombol "detail") */
+  const rekPenBaris = (p, key, pad, nomor) => {
+    const nRinci = p.rinci.length + (p.potong > 0 ? 1 : 0);
+    return `
+        <tr>
+          <td class="num muted">${nomor}</td>
+          <td>${esc(p.ket)}${p.jumlah ? ` <span class="muted">(${p.jumlah} baris)</span>` : ''}${nRinci ? ` <button type="button" class="btn btn-sm no-print" data-rekpentog="${key}" data-rekpennama="${nRinci} baris" style="margin-left:6px">detail ${nRinci} baris</button>` : ''}</td>
+          <td class="num ${p.nilai < 0 ? 'neg' : 'pos'}">${fmt(p.nilai)}</td>
+        </tr>
+        ${p.rinci.map(r => `
+        <tr data-rekpendet="${key}" style="display:none">
+          <td></td>
+          <td class="muted" style="padding-left:${pad}px;font-size:12px">${esc(r.tanggal)}${r.tanggal && r.ket ? ' · ' : ''}${esc(r.ket)}</td>
+          <td class="num muted ${r.nilai < 0 ? 'neg' : 'pos'}" style="font-size:12px">${fmt(r.nilai)}</td>
+        </tr>`).join('')}
+        ${p.potong > 0 ? `
+        <tr data-rekpendet="${key}" style="display:none">
+          <td></td>
+          <td class="muted" style="padding-left:${pad}px;font-size:12px">… ${p.potong} baris lainnya tidak ditampilkan</td>
+          <td></td>
+        </tr>` : ''}`;
+  };
   const rekPenTabel = rekPen.length ? `
     <div class="table-wrap"><table>
       <thead><tr><th class="num" style="width:40px">NO</th><th>Rincian penyebab selisih</th><th class="num" style="width:170px">Nilai</th></tr></thead>
       <tbody>${rekPen.map((p, i) => `
-        <tr>
-          <td class="num muted">${i + 1}</td>
-          <td>${esc(p.ket)}${p.jumlah ? ` <span class="muted">(${p.jumlah} baris)</span>` : ''}</td>
-          <td class="num ${p.nilai < 0 ? 'neg' : 'pos'}">${fmt(p.nilai)}</td>
-        </tr>
-        ${p.anak.map(a => `
-        <tr>
-          <td class="num muted"></td>
-          <td class="muted" style="padding-left:22px">· ${esc(a.ket)}${a.jumlah ? ` (${a.jumlah} baris)` : ''}</td>
-          <td class="num muted ${a.nilai < 0 ? 'neg' : 'pos'}">${fmt(a.nilai)}</td>
-        </tr>`).join('')}`).join('')}</tbody>
+        ${rekPenBaris(p, String(i), 24, i + 1)}
+        ${p.anak.map((a, j) => rekPenBaris(a, `${i}-${j}`, 42, '')).join('')}`).join('')}</tbody>
       <tfoot><tr style="background:var(--surface-2)">
         <td colspan="2"><strong>Jumlah = Selisih di atas</strong></td>
         <td class="num"><strong>${fmt(rekSelisih)}</strong></td>
       </tr></tfoot>
     </table></div>
-    <p class="hint muted">UPJ = jurnal/buku kas yang dicatat halaman Kas Khusus Keluar (UPJ) tanpa pasangan · Jurnal tanpa buku kas = mutasi jurnal yang belum ada barisnya di Buku Kas · Beda nominal = pasangan jurnal &amp; Buku Kas dengan angka berbeda · Buku kas tanpa jurnal = baris Buku Kas (data lama/manual) belum tercatat di Jurnal — rinciannya per kategori transaksi. Perbaiki dengan menyeimbangkan Jurnal &amp; Buku Kas (mis. hapus/ubah baris yang dobel atau catat ulang yang belum ada pasangannya).</p>` : '';
+    <p class="hint muted">Klik <strong>detail</strong> pada tiap baris untuk melihat baris penyebabnya satu per satu (tanggal · keterangan · nominal). UPJ = jurnal/buku kas yang dicatat halaman Kas Khusus Keluar (UPJ) tanpa pasangan · Jurnal tanpa buku kas = mutasi jurnal yang belum ada barisnya di Buku Kas · Beda nominal = pasangan jurnal &amp; Buku Kas dengan angka berbeda · Buku kas tanpa jurnal = baris Buku Kas (data lama/manual) belum tercatat di Jurnal — rinciannya per kategori transaksi. Perbaiki dengan menyeimbangkan Jurnal &amp; Buku Kas (mis. hapus/ubah baris yang dobel atau catat ulang yang belum ada pasangannya).</p>` : '';
 
   const rekTabel = `<div class="table-wrap"><table>
     <thead><tr><th class="num" style="width:40px">NO</th><th>Keterangan</th><th class="num" style="width:170px">Nilai</th></tr></thead>
@@ -3665,6 +3686,14 @@ async function pageSaldoAkun() {
     catch (e) { toast(e.message, 'error'); }
   });
   $('#bk-awal').onclick = () => modalSaldoAwalBank(bk);
+  /* buka/sembunyikan baris rincian penyebab selisih (tombol "detail") */
+  $$('[data-rekpentog]').forEach(b => b.onclick = () => {
+    const k    = b.dataset.rekpentog;
+    const rows = $$('[data-rekpendet="' + k + '"]');
+    const buka = rows.length > 0 && rows[0].style.display === 'none';
+    rows.forEach(r => { r.style.display = buka ? '' : 'none'; });
+    b.textContent = buka ? 'sembunyikan' : 'detail ' + (b.dataset.rekpennama || '');
+  });
   /* tombol Sembunyikan / Tampilkan pada bagian Rincian Saldo CASH & Rekonsiliasi */
   const syncSeksi = () => $$('[data-sec]').forEach(b => {
     const k        = b.dataset.sec;
@@ -3716,7 +3745,13 @@ async function pageSaldoAkun() {
       ['rincian baris 2: - pengeluaran dicatat UPJ (dikembalikan ke Saldo CASH)', -upjKeluar],
       ...rekPen.flatMap((p, i) => [
         ['penyebab selisih ' + (i + 1) + ': ' + p.ket + (p.jumlah ? ' (' + p.jumlah + ' baris)' : ''), p.nilai],
-        ...p.anak.map(a => ['penyebab selisih ' + (i + 1) + ' · ' + a.ket + (a.jumlah ? ' (' + a.jumlah + ' baris)' : ''), a.nilai]),
+        ...p.rinci.map(r => ['    ' + (r.tanggal ? r.tanggal + ' · ' : '') + r.ket, r.nilai]),
+        ...(p.potong > 0 ? [['    … ' + p.potong + ' baris lainnya tidak ditampilkan', '']] : []),
+        ...p.anak.flatMap((a, j) => [
+          ['penyebab selisih ' + (i + 1) + ' · ' + a.ket + (a.jumlah ? ' (' + a.jumlah + ' baris)' : ''), a.nilai],
+          ...a.rinci.map(r => ['    ' + (r.tanggal ? r.tanggal + ' · ' : '') + r.ket, r.nilai]),
+          ...(a.potong > 0 ? [['    … ' + a.potong + ' baris lainnya tidak ditampilkan', '']] : []),
+        ]),
       ]),
       ...(rekPen.length ? [['penyebab selisih: jumlah (sama dgn Selisih)', rekSelisih]] : []),
       [],
