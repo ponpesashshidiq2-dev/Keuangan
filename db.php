@@ -1347,44 +1347,54 @@ function saldo_bank_cash(array $db): array {
  *   (baris 3, basis jurnal). Angka ini DITAMBAHKAN ke baris 2
  *   "Penjelas selisih" supaya Selisih tetap 0.
  *   Baris jurnal tarik tunai di data lama (sumber_dana kosong → tidak ikut
- *   baris 3) ikut terhitung lewat transaksi pasangannya; bila jurnal
- *   pasangannya memang ikut dihitung baris 3, efeknya saling menghapus
- *   sehingga tidak dihitung dua kali.
+ *   baris 3) ikut terhitung lewat transaksi pasangannya — transaksi lama itu
+ *   TIDAK punya penanda tipe=setor-admin, jadi dikenali dari jurnalnya.
+ *   Bila jurnal pasangannya memang ikut dihitung baris 3, efeknya saling
+ *   menghapus sehingga tidak dihitung dua kali.
  * ========================================================= */
 function tarik_tunai_admin_total(array $db, int $tahun): float {
     $t = 0.0;
     for ($y = TAHUN_PERTAMA; $y <= $tahun; $y++) {
         $d = ($y === $tahun) ? $db : db_baca($y);
-        $jById = null;
+        /* penanda: transaksi tarik baru (tipe) ATAU pasangan jurnal tarik lama */
+        $jById = []; $jTarik = []; $refDipakai = [];
+        foreach ((array)($d['jurnal'] ?? []) as $jj) {
+            $id = (string)($jj['id'] ?? '');
+            $jById[$id] = $jj;
+            if ((string)($jj['tipe'] ?? '') === 'setor-admin') { $jTarik[$id] = true; }
+        }
         foreach ((array)($d['transaksi'] ?? []) as $x) {
-            if ((string)($x['tipe'] ?? '') !== 'setor-admin') { continue; }
-            $kon = (float)($x['jumlah'] ?? 0);          /* transaksi keluar → baris 1 turun */
-            $ref = (string)($x['ref'] ?? '');
-            if ($ref !== '') {
-                if ($jById === null) {
-                    $jById = [];
-                    foreach ((array)($d['jurnal'] ?? []) as $jj) { $jById[(string)($jj['id'] ?? '')] = $jj; }
-                }
-                $j = $jById[$ref] ?? null;
-                if (is_array($j)) {
-                    $nn   = (float)($j['nominal'] ?? 0);
-                    $netJ = (($j['arah'] ?? 'masuk') === 'keluar') ? -$nn : $nn;
-                    if (($j['arah'] ?? 'masuk') === 'keluar') {
-                        $akunJ = trim((string)($j['sumber_dana'] ?? ''));
-                    } else {
-                        $akunJ = trim((string)($j['akun'] ?? ''));
-                        if ($akunJ === '') { $akunJ = akun_dari_tagihan((string)($j['tagihan_jenis'] ?? ''), $d); }
-                    }
-                    /* kontribusi tarik thd selisih = efek baris 3 (jurnal ikut dihitung
-                       → netJ) − efek baris 1 (transaksi keluar → −n) = n + netJ.
-                       Jurnal sumber_dana kosong (tak ikut baris 3) → tetap n. */
-                    if ($akunJ !== '') { $kon += $netJ; }
-                }
-            }
+            $r = (string)($x['ref'] ?? '');
+            if ($r !== '') { $refDipakai[$r] = true; }
+            $penanda = (string)($x['tipe'] ?? '') === 'setor-admin'
+                    || ($r !== '' && isset($jTarik[$r]));
+            if (!$penanda) { continue; }
+            /* efek baris 1 = -n; efek baris 3 = kontribusi jurnal bila ikut dihitung */
+            $kon = (float)($x['jumlah'] ?? 0);
+            if ($r !== '' && isset($jById[$r])) { $kon += tarik_kontribusi_jurnal($jById[$r], $d); }
             $t += $kon;
+        }
+        /* jurnal tarik tanpa pasangan transaksi: pengaruhnya hanya di baris 3 */
+        foreach ($jTarik as $id => $v) {
+            if (isset($refDipakai[$id])) { continue; }
+            $t += tarik_kontribusi_jurnal($jById[$id], $d);
         }
     }
     return $t;
+}
+
+/** Kontribusi sebuah jurnal thd baris 3 (Saldo Akhir): net bila akunnya ikut dihitung, 0 bila tidak. */
+function tarik_kontribusi_jurnal(array $j, array $db): float {
+    $nn = (float)($j['nominal'] ?? 0);
+    $net = (($j['arah'] ?? 'masuk') === 'keluar') ? -$nn : $nn;
+    if (($j['arah'] ?? 'masuk') === 'keluar') {
+        $akun = trim((string)($j['sumber_dana'] ?? ''));
+    } else {
+        $akun = trim((string)($j['akun'] ?? ''));
+        if ($akun === '') { $akun = akun_dari_tagihan((string)($j['tagihan_jenis'] ?? ''), $db); }
+    }
+    /* Jurnal sumber_dana kosong (tak ikut baris 3) → efek 0. */
+    return ($akun !== '') ? $net : 0.0;
 }
 
 /* =========================================================
