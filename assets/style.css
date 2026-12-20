@@ -759,7 +759,7 @@ tbody tr:hover td.rc-belum { background: #fee2e2; }
    halaman jadi bisa bergeser horizontal pada jendela sempit (zoom 1). */
 .kw-grid > * { min-width: 0; }
 /* Pratinjau BKM/BKK = gambar kanvas (sama persis dengan Cetak / Simpan PNG / WA).
-   Kanvas BKM kini lanskap (±1,7 — persegi panjang ke samping) sehingga tingginya
+   Kanvas BKM kini potret (±0,7 — tegak mengikuti A4) sehingga tingginya
    dikunci oleh viewport agar tak meluber; lebar mengikuti rasio gambar dan tetap
    dibatasi 100% kolom. */
 .kw-prev { max-width: 100%; margin: 0 auto; }
@@ -1512,10 +1512,10 @@ tbody tr:hover td.rc-belum { background: #fee2e2; }
     display: block !important; position: static; padding: 0; margin: 0;
     text-align: center;
   }
-  /* Kwitansi dicetak LEBAR PENUH (100% area cetak — A4 lanskap 273 mm, @page
-     landscape disuntik cetakDokumenGambar); tingginya ikut rasio gambar. Kanvas BKM
-     digambar pada lebar ±1043 px supaya badan teks 13,5 px tercetak 10 pt; tinggi
-     dijaga ≤ 186 mm (tinggi isi A4 lanskap) oleh koreksi di kwitansiCanvas, sehingga
+  /* Kwitansi dicetak LEBAR PENUH (100% area cetak — A4 potret 186 mm, @page
+     portrait disuntik cetakDokumenGambar); tingginya ikut rasio gambar. Kanvas BKM
+     digambar pada lebar ±712 px supaya badan teks 13,5 px tercetak 10 pt; tinggi
+     dijaga ≤ 273 mm (tinggi isi A4 potret) oleh koreksi di kwitansiCanvas, sehingga
      hasilnya selalu muat satu halaman. max-width menjaga rasio tetap utuh bila kertas
      lebih sempit dari lebar hasil hitungan. */
   body.print-kwitansi-img #kw-print-img img {
