@@ -11483,10 +11483,32 @@ async function pageKwitansi() {
    PENGATURAN
    ========================================================= */
 async function pagePengaturan() {
-  const p = await API.get('/api/pengaturan');
-  if (STATE.page !== 'pengaturan') return;   /* halaman sudah berubah */
-  $('#content').innerHTML = `
-    <div class="grid grid-2">
+  const PENG_JUDUL = {
+    profil:   ['Profil Pesantren', 'Identitas pesantren, kop surat, tanda tangan, cap & saldo awal kas'],
+    kategori: ['Kategori Transaksi', 'Daftar kategori pemasukan & pengeluaran buku kas'],
+    akun:     ['Akun Kas', 'Kelola akun pemasukan, akun pengeluaran & saldo awal per akun'],
+    login:    ['Akun Login', 'Ganti sandi admin, kelola akun wali & UPJ, serta kunci Portal Wali'],
+    backup:   ['Backup & Restore', 'Unduh backup JSON, pulihkan data & muat data demo'],
+    wa:       ['Koneksi WhatsApp', 'Status bot, QR scan, antrian kirim & format pesan otomatis'],
+    drive:    ['Google Drive', 'Arsip foto bukti, kwitansi & pemangkasan cache lokal'],
+    zona:     ['Zona Berbahaya', 'Kosongkan seluruh data aplikasi'],
+  };
+  const sub = PENG_JUDUL[STATE.sub] ? STATE.sub : (DEFAULT_SUB.pengaturan || 'profil');
+  STATE.subEntry = null;
+  navSub2Terapkan('pengaturan', sub);
+  $('#pageTitle').textContent = 'Pengaturan — ' + PENG_JUDUL[sub][0];
+  $('#pageSub').textContent = PENG_JUDUL[sub][1];
+
+  const perluPengaturan = (sub === 'profil' || sub === 'login' || sub === 'wa' || sub === 'drive');
+  const p = perluPengaturan ? await API.get('/api/pengaturan') : {};
+  const subKini = PENG_JUDUL[STATE.sub] ? STATE.sub : (DEFAULT_SUB.pengaturan || 'profil');
+  if (STATE.page !== 'pengaturan' || subKini !== sub) return;   /* halaman / submenu sudah berubah */
+
+  const content = $('#content');
+
+  /* --- 1. Profil Pesantren (+ Tentang Aplikasi) --- */
+  if (sub === 'profil') {
+    content.innerHTML = `
       <div class="card" id="sec-profil">
         <div class="card-head"><h3>🕌 Profil Pesantren</h3></div>
         <div class="card-pad">
@@ -11538,195 +11560,6 @@ async function pagePengaturan() {
           <button class="btn btn-primary mt" style="margin-top:16px" id="p-save">💾 Simpan Pengaturan</button>
         </div>
       </div>
-
-      <div class="card" id="sec-kategori">
-        <div class="card-head"><h3>🗂️ Kategori Transaksi</h3><button class="btn btn-sm btn-primary" id="k-add">＋ Tambah</button></div>
-        <div class="table-wrap" id="k-list"></div>
-      </div>
-    </div>
-
-    <div class="card mt" id="sec-akun">
-      <div class="card-head"><h3>📚 Akun Pemasukan &amp; Pengeluaran</h3>
-        <button class="btn btn-sm btn-primary" id="ak-add">＋ Tambah Akun</button></div>
-      <div class="card-pad">
-        <p class="hint" style="margin-top:0">Kelola daftar akun yang muncul pada form Jurnal Kas
-          (<strong>Akun Pemasukan</strong>, <strong>Akun Pengeluaran</strong> &amp; <strong>Sumber Dana</strong>).
-          Akun baru langsung bisa dipakai; mengubah nama ikut menyesuaikan seluruh jurnal lama.
-          Kolom <strong>Saldo Awal</strong> pada akun pemasukan diisi angka saldo sebelum periode — ikut menambah
-          <strong>Saldo Akhir</strong> pada Laporan Saldo, Laporan Keuangan &amp; Buku Besar (akun 🔒 kas khusus diatur per santri di Data Santri).
-          Akun bertanda 🔒 tidak bisa diubah/dihapus.</p>
-        <div class="grid grid-2">
-          <div>
-            <strong>⬆️ Akun Pemasukan</strong>
-            <div class="table-wrap mt" id="ak-tb-masuk"></div>
-          </div>
-          <div>
-            <strong>⬇️ Akun Pengeluaran</strong>
-            <div class="table-wrap mt" id="ak-tb-keluar"></div>
-          </div>
-        </div>
-      </div>
-    </div>
-
-    <div id="akun-login" class="mt"></div>
-
-    <div class="grid grid-3 mt" id="sec-backup">
-      <div class="card card-pad">
-        <strong>⬇️ Backup Data</strong>
-        <p class="muted" style="margin:8px 0 12px;font-size:12.5px">Unduh seluruh data (santri, kas, iuran) sebagai file JSON.</p>
-        <button class="btn btn-block" id="b-backup">Unduh Backup</button>
-      </div>
-      <div class="card card-pad">
-        <strong>⬆️ Restore Data</strong>
-        <p class="muted" style="margin:8px 0 12px;font-size:12.5px">Pulihkan data dari file backup JSON. Data saat ini akan ditimpa.</p>
-        <input type="file" id="b-file" accept="application/json" hidden>
-        <button class="btn btn-block" id="b-restore">Pilih File Backup</button>
-      </div>
-      <div class="card card-pad">
-        <strong>🧪 Data Demo</strong>
-        <p class="muted" style="margin:8px 0 12px;font-size:12.5px">Muat contoh data (30 santri, kas & iuran 3 bulan) untuk mencoba aplikasi.</p>
-        <button class="btn btn-gold btn-block" id="b-demo">Muat Data Demo</button>
-      </div>
-    </div>
-
-    <div class="card mt" id="sec-wa">
-      <div class="card-head"><h3>🔗 Koneksi WhatsApp</h3><span class="badge belum" id="wa-status">…</span></div>
-      <div class="card-pad">
-        <p class="hint" style="margin-top:0">Bot WA (folder <code>bot/</code>) mengirim laporan &amp; rekap tagihan ke WhatsApp wali.<br>
-          Jalankan bot: dobel-klik <code>bot/run.bat</code> (latar belakang, auto-restart) atau <code>bot/start.bat</code> (depan); di hosting lewat cPanel → Setup Node.js App.<br>
-          Status &amp; QR dibaca langsung dari file — tanpa pengaturan apa pun di sini.</p>
-        <div class="wb-baris">
-          <span class="wb-switch" id="wb-switch"></span>
-          <span id="wb-aktif-label">WhatsApp Aktif: <strong>—</strong></span>
-        </div>
-        <div class="wb-baris" style="margin-top:8px">
-          <span class="wb-switch" id="wk-switch" role="switch" title="Klik untuk on/off"></span>
-          <span id="wk-label">WA Otomatis Pengeluaran Akun Khusus: <strong>—</strong></span>
-        </div>
-        <p class="hint" style="margin:4px 0 12px">Saat <strong>AKTIF</strong>, setiap kas keluar dengan sumber dana <strong>uang saku / tabungan / tagihan lain</strong> otomatis mengantre pesan info (nama, nominal, sisa saldo) ke WA wali santri — nomor dari Data Santri. Sakelar ini berlaku untuk entry, edit &amp; pembagian massal.</p>
-        <div class="field" style="max-width:420px;margin:0 0 10px">
-          <label>Nomor tujuan Tes Koneksi — pesan percobaan dikirim sungguhan lewat WhatsApp</label>
-          <input id="wb-tes-no" placeholder="083875654948" value="083875654948" inputmode="tel" autocomplete="tel">
-        </div>
-        <div class="flex" style="gap:8px;flex-wrap:wrap">
-          <button class="btn" id="wb-cek">🔍 Muat Ulang Status</button>
-          <button class="btn" id="wb-tes">⚡ Tes Koneksi (Kirim Pesan)</button>
-          <button class="btn" id="wb-run" title="Latar belakang + auto-restart (run.bat)">▶️ Nyalakan (Run)</button>
-          <button class="btn" id="wb-start" title="Jendela depan: QR/console tampil (start.bat)">🖥️ Nyalakan (Start)</button>
-          <button class="btn" id="wb-coba" title="Lanjutkan auto-reconnect yang sudah berhenti (anti-loop putus-putus)">▶ Coba Sambungkan</button>
-          <button class="btn btn-danger" id="wa-logout">⏏️ Logout WhatsApp</button>
-        </div>
-        <div class="wa-qr-box" style="margin-top:14px">
-          <p class="hint" id="wa-scan-hint" style="color:#b45309;font-weight:600;margin:0 0 8px" hidden>Belum terhubung — scan QR di bawah dari WhatsApp di HP admin.</p>
-          <div id="wa-qr" class="wa-qr-cv"><div class="wa-qr-ph">Menunggu QR<br>dari bot…</div></div>
-          <p class="hint" id="wa-qr-hint" style="margin:8px 0 0" hidden>Menunggu QR dari bot…</p>
-        </div>
-        <p class="hint muted" id="wa-updated" style="margin-top:8px"></p>
-        <div class="wb-antrian">
-          <div style="flex:1;min-width:260px">
-            <div style="font-size:13.5px">Status Antrian Pengiriman: <span id="wb-antri-txt">memuat…</span></div>
-            <p class="hint" id="wb-antri-sub" style="margin:4px 0 0">—</p>
-          </div>
-          <div class="flex" style="gap:8px">
-            <button class="btn" id="wb-antri-refresh">Perbarui Antrian</button>
-            <button class="btn btn-danger" id="wb-antri-batal" disabled>Batalkan Pengiriman</button>
-          </div>
-          <div style="flex:1 1 100%;min-width:260px;margin-top:6px">
-            <div style="font-size:13.5px"><strong>📜 Log Antre Terakhir</strong> <span class="hint" id="wb-log-judul" style="font-weight:400"></span></div>
-            <p class="hint" id="wb-antri-log" style="margin:4px 0 0;white-space:pre-line">Belum ada peristiwa.</p>
-          </div>
-        </div>
-        <div class="field mt" style="max-width:640px">
-          <label>Kunci sinkron — untuk bot cadangan di komputer lain (kolom <code>sync_key</code> di <code>bot/config.json</code>)</label>
-          <div class="flex" style="gap:8px">
-            <input id="wa-sync-key" readonly value="" placeholder="otomatis dibuat — muat ulang status bila kosong" style="flex:1;font-family:monospace" autocomplete="off">
-            <button class="btn" id="wa-sync-copy" type="button">📋 Salin</button>
-          </div>
-          <span class="hint">Agar QR bot di komputer lokal tampil di panel hosting: isi <code>sync_url</code> (alamat <code>api.php</code> hosting) + <code>sync_key</code> ini pada <code>bot/config.json</code> di komputer lokal, lalu jalankan bot. Server menolak sinkron selama bot hosting masih heartbeat segar — panel selalu menampilkan bot yang lebih dulu aktif (tak ada QR bolak-balik).</span>
-        </div>
-        <div class="field mt" style="max-width:100%">
-          <label>✏️ Format Pesan Otomatis — teks yang dikirim bot ke WA wali (4 jenis)</label>
-          <p class="hint" style="margin:0 0 8px">Kosongkan kolom = memakai <strong>format bawaan</strong>. Tulis <code>{placeholder}</code> untuk menyisipkan data transaksi; baris yang hanya berisi placeholder kosong otomatis dihapus. Klik judul untuk membuka/menutup, lalu <strong>💾 Simpan Format</strong>.</p>
-          <details><summary style="cursor:pointer;font-weight:600">🧾 Kwitansi penerimaan (kas masuk → wali)</summary>
-            <textarea id="fmt-kwitansi" rows="9" style="width:100%;font-family:monospace;font-size:12.5px;margin-top:6px" placeholder="${esc(FMT_DEFAULT.kwitansi)}">${esc(p.fmt_kwitansi || '')}</textarea>
-            <span class="hint">Placeholder: <code>{nama}</code> <code>{no_bkm}</code> <code>{tanggal}</code> <code>{nominal}</code> <code>{rincian}</code> (daftar item tagihan) <code>{kelas}</code> (diawali "•", kosong bila tidak ada) <code>{pesantren}</code></span>
-          </details>
-          <details style="margin-top:6px"><summary style="cursor:pointer;font-weight:600">💸 Info kas keluar akun khusus (uang saku/tabungan/tagihan lain)</summary>
-            <textarea id="fmt-kas" rows="11" style="width:100%;font-family:monospace;font-size:12.5px;margin-top:6px" placeholder="${esc(FMT_DEFAULT.kas)}">${esc(p.fmt_kas || '')}</textarea>
-            <span class="hint">Placeholder: <code>{judul}</code> (Uang Saku/Tabungan/…) <code>{nama}</code> <code>{tanggal}</code> <code>{waktu}</code> <code>{keterangan}</code> <code>{nominal}</code> <code>{sisa}</code> (sisa saldo; "Rp -" bila 0)</span>
-          </details>
-          <details style="margin-top:6px"><summary style="cursor:pointer;font-weight:600">📋 Rekap tagihan (tombol Kirim Rekap / mode semua)</summary>
-            <textarea id="fmt-rekap" rows="8" style="width:100%;font-family:monospace;font-size:12.5px;margin-top:6px" placeholder="${esc(FMT_DEFAULT.rekap)}">${esc(p.fmt_rekap || '')}</textarea>
-            <span class="hint">Placeholder: <code>{nama}</code> <code>{kelas}</code> (diawali "(", kosong bila tidak ada) <code>{tanggal}</code> <code>{rincian}</code> (daftar sisa tagihan atau keterangan lunas) <code>{total}</code> (baris dihapus saat lunas) <code>{pesantren}</code></span>
-          </details>
-          <details style="margin-top:6px"><summary style="cursor:pointer;font-weight:600">📨 Surat tagihan (kirim WhatsApp dari halaman Surat Tagihan)</summary>
-            <textarea id="fmt-surat" rows="10" style="width:100%;font-family:monospace;font-size:12.5px;margin-top:6px" placeholder="${esc(FMT_DEFAULT.surat)}">${esc(p.fmt_surat || '')}</textarea>
-            <span class="hint">Placeholder: <code>{nama}</code> (wali) <code>{nomor}</code> <code>{nominal}</code> (" sebesar Rp …", kosong bila tanpa nominal) <code>{pesantren}</code></span>
-          </details>
-          <div class="flex" style="gap:8px;margin-top:10px">
-            <button class="btn btn-primary" id="fmt-simpan">💾 Simpan Format</button>
-            <button class="btn" id="fmt-reset" title="Kosongkan keempat kolom lalu simpan (kembali ke format bawaan)">↩️ Kembalikan ke Format Bawaan</button>
-          </div>
-        </div>
-      </div>
-    </div>
-
-    <div class="card mt" id="sec-portal">
-      <div class="card-head"><h3>🔗 Kunci Portal Wali (Server-to-Server)</h3></div>
-      <div class="card-pad">
-        <p class="hint" style="margin-top:0">Kunci rahasia yang dipakai <strong>Portal Wali</strong> untuk mengambil data santri dari aplikasi ini (sinkronisasi santri &amp; menu Keuangan) lewat header <code>X-Portal-Key</code>. Kunci ini <strong>harus sama persis</strong> dengan <code>PORTAL_WALI_KEY</code> di <code>api/.env</code> Portal Wali (minimal 16 karakter). Alternatifnya, taruh kunci yang sama di file <code>data/.portal_key</code> atau di <code>.env</code> (<code>PORTAL_WALI_KEY=...</code>) pada folder aplikasi ini — salah satu sumber yang cocok sudah diterima.</p>
-        <div class="form-grid">
-          <div class="field"><label>Kunci Portal Wali (X-Portal-Key)</label>
-            <input id="pw-key" type="password" placeholder="minimal 16 karakter — samakan dengan PORTAL_WALI_KEY di Portal" value="${esc(p.portal_wali_key || '')}" autocomplete="off"></div>
-        </div>
-        <div class="flex" style="gap:8px;flex-wrap:wrap">
-          <button class="btn btn-primary" id="pw-simpan">💾 Simpan Kunci</button>
-        </div>
-        <p class="hint" id="pw-pesan" style="margin-bottom:0"></p>
-      </div>
-    </div>
-
-    <div class="card mt" id="sec-drive">
-      <div class="card-head"><h3>☁️ Arsip Google Drive</h3><span class="badge belum" id="gd-badge">…</span></div>
-      <div class="card-pad">
-        <p class="hint" style="margin-top:0">Foto bukti transfer, foto nota, tanda tangan penerima &amp; PNG kwitansi disalin ke <strong>folder Google Drive</strong> milik pesantren; file di hosting dipangkas otomatis setelah N hari sehingga hosting tidak membengkak. Cetak, pratinjau &amp; kirim WhatsApp tetap memakai gambar resolusi penuh — bila file lokal sudah dipangkas, server mengambilnya kembali dari Drive. Arsip Drive tidak ikut terhapus saat foto dihapus dari jurnal.</p>
-        <div class="form-grid">
-          <div class="field full"><label>ID Folder Tujuan</label>
-            <input id="gd-folder" placeholder="1AbCdEfGhIjKlMnOpQrStUvWxYz" value="${esc(p.gdrive_folder || '')}" autocomplete="off">
-            <span class="hint">Buka folder di Drive, lalu salin ID dari URL: <code>drive.google.com/drive/folders/<strong>IDI_NI</strong></code> — atau tekan <em>Daftar Folder</em> untuk memilih.</span></div>
-          <div class="field"><label>Pangkas file lokal setelah (hari)</label>
-            <input type="number" id="gd-cache" min="0" max="3650" step="1" value="${Number(p.gdrive_cache_hari ?? 90)}">
-            <span class="hint">0 = file lokal tidak pernah dipangkas (Drive tetap jadi salinan cadangan).</span></div>
-          <div class="field"><label>Ringkasan</label>
-            <div class="hint" id="gd-info" style="padding-top:6px">memuat…</div></div>
-        </div>
-        <div class="wb-baris">
-          <span class="wb-switch" id="gd-switch"></span>
-          <span id="gd-aktif-label">Arsip Drive: <strong>—</strong></span>
-        </div>
-        <div class="flex" style="gap:8px;flex-wrap:wrap">
-          <button class="btn btn-primary" id="gd-simpan">💾 Simpan Pengaturan</button>
-          <button class="btn" id="gd-uji">🔍 Tes Koneksi</button>
-          <button class="btn" id="gd-folder-list">📁 Daftar Folder</button>
-          <button class="btn" id="gd-pangkas">🧹 Unggah &amp; Pangkas Sekarang</button>
-        </div>
-        <div class="field mt"><label>Kunci Service Account (file JSON)</label>
-          <input type="file" id="gd-sa-file" accept=".json,application/json" hidden>
-          <div class="flex" style="gap:8px;flex-wrap:wrap">
-            <button class="btn" id="gd-sa-pick">🔑 Pilih file JSON</button>
-            <span class="hint" id="gd-sa-info" style="align-self:center">belum ada kunci</span>
-          </div>
-          <span class="hint">Ambil dari Google Cloud Console → <em>APIs &amp; Services → Credentials → Service account → Keys → Create new key (JSON)</em>. File disimpan di <code>data/gdrive-sa.json</code> dan tidak ikut terbaca publik. Jangan lupa aktifkan <strong>Google Drive API</strong> dan share folder tujuan ke <em>email service account</em> sebagai <strong>Editor</strong>.</span>
-        </div>
-        <p class="hint muted" id="gd-pesan" style="margin-bottom:0"></p>
-      </div>
-    </div>
-
-    <div class="card card-pad mt" id="sec-zona" style="border-color:#fecaca">
-      <strong style="color:var(--red)">⚠️ Zona Berbahaya</strong>
-      <p class="muted" style="margin:8px 0 12px;font-size:12.5px">Kosongkan <em>seluruh</em> data aplikasi (santri, kas, iuran, kategori). Tindakan ini tidak bisa dibatalkan.</p>
-      <button class="btn btn-danger" id="b-reset">🗑️ Kosongkan Semua Data</button>
-    </div>
 
     <div class="card card-pad mt">
       <strong>ℹ️ Tentang Aplikasi</strong>
@@ -11843,6 +11676,346 @@ async function pagePengaturan() {
       loadHeader(); refreshSaldo();
     } catch (e) { toast(e.message, 'error'); }
   };
+    return;
+  }
+
+  /* --- 2. Kategori Transaksi --- */
+  if (sub === 'kategori') {
+    content.innerHTML = `
+      <div class="card" id="sec-kategori">
+        <div class="card-head"><h3>🗂️ Kategori Transaksi</h3><button class="btn btn-sm btn-primary" id="k-add">＋ Tambah</button></div>
+        <div class="table-wrap" id="k-list"></div>
+      </div>`;
+
+  const loadKat = async () => {
+    const kat = await API.get('/api/kategori');
+    const kotak = $('#k-list');
+    if (!kotak) return;   /* sudah pindah halaman selesai memuat */
+    kotak.innerHTML = `<table><tbody>${kat.map(k => `
+      <tr>
+        <td><span class="kat-dot" style="background:${k.warna}"></span>${esc(k.nama)}</td>
+        <td><span class="badge ${k.jenis}">${k.jenis === 'masuk' ? 'Masuk' : 'Keluar'}</span></td>
+        <td class="actions"><button class="btn btn-sm btn-danger" data-delk="${k.id}">Hapus</button></td>
+      </tr>`).join('')}</tbody></table>`;
+    $$('[data-delk]').forEach(b => b.onclick = async () => {
+      if (!confirm('Hapus kategori ini?')) return;
+      try { await API.del('/api/kategori/' + b.dataset.delk); toast('Kategori dihapus'); loadKat(); }
+      catch (e) { toast(e.message, 'error'); }
+    });
+  };
+  loadKat();
+
+  $('#k-add').onclick = () => {
+    openModal('Tambah Kategori', `
+      <div class="form-grid">
+        <div class="field full"><label>Nama</label><input id="k-nama" placeholder="mis. Kendaraan"></div>
+        <div class="field"><label>Jenis</label><select id="k-jenis"><option value="masuk">Pemasukan</option><option value="keluar">Pengeluaran</option></select></div>
+        <div class="field"><label>Warna</label><input type="color" id="k-warna" value="#0ea5e9" style="height:40px;padding:3px"></div>
+      </div>`,
+      `<button class="btn" onclick="closeModal()">Batal</button><button class="btn btn-primary" id="k-save">Simpan</button>`);
+    $('#k-save').onclick = async () => {
+      const nama = $('#k-nama').value.trim();
+      if (!nama) return toast('Nama kategori wajib diisi', 'error');
+      try { await API.post('/api/kategori', { nama, jenis: $('#k-jenis').value, warna: $('#k-warna').value }); toast('Kategori ditambah'); closeModal(); loadKat(); }
+      catch (e) { toast(e.message, 'error'); }
+    };
+  };
+    return;
+  }
+
+  /* --- 3. Akun Pemasukan & Pengeluaran --- */
+  if (sub === 'akun') {
+    content.innerHTML = `
+    <div class="card" id="sec-akun">
+      <div class="card-head"><h3>📚 Akun Pemasukan &amp; Pengeluaran</h3>
+        <button class="btn btn-sm btn-primary" id="ak-add">＋ Tambah Akun</button></div>
+      <div class="card-pad">
+        <p class="hint" style="margin-top:0">Kelola daftar akun yang muncul pada form Jurnal Kas
+          (<strong>Akun Pemasukan</strong>, <strong>Akun Pengeluaran</strong> &amp; <strong>Sumber Dana</strong>).
+          Akun baru langsung bisa dipakai; mengubah nama ikut menyesuaikan seluruh jurnal lama.
+          Kolom <strong>Saldo Awal</strong> pada akun pemasukan diisi angka saldo sebelum periode — ikut menambah
+          <strong>Saldo Akhir</strong> pada Laporan Saldo, Laporan Keuangan &amp; Buku Besar (akun 🔒 kas khusus diatur per santri di Data Santri).
+          Akun bertanda 🔒 tidak bisa diubah/dihapus.</p>
+        <div class="grid grid-2">
+          <div>
+            <strong>⬆️ Akun Pemasukan</strong>
+            <div class="table-wrap mt" id="ak-tb-masuk"></div>
+          </div>
+          <div>
+            <strong>⬇️ Akun Pengeluaran</strong>
+            <div class="table-wrap mt" id="ak-tb-keluar"></div>
+          </div>
+        </div>
+      </div>
+    </div>`;
+
+  /* --- Kelola akun pemasukan / pengeluaran --- */
+  let AKUN = null;
+  const loadAkun = async () => {
+    try { AKUN = await API.get('/api/akun'); }
+    catch (e) { return toast(e.message, 'error'); }
+    if (!$('#ak-tb-masuk')) return;   /* sudah pindah halaman selesai memuat */
+    const sistem = new Set(AKUN.sistem || []), terikat = new Set(AKUN.terikat || []), baru = new Set(AKUN.baru || []);
+    const saldoMap = AKUN.saldo || {};
+    const barisAkun = (nama, jenis) => {
+      const kS = sistem.has(nama), kT = terikat.has(nama);
+      const label = [
+        baru.has(nama) ? '<span class="badge cash" title="Akun tambahan">baru</span>' : '',
+        kS ? '<span class="badge bank" title="Akun sistem kas khusus — tidak bisa diubah/dihapus">🔒 sistem</span>' : '',
+        (!kS && kT) ? '<span class="badge belum" title="Dipakai pemetaan tagihan iuran — tidak bisa dihapus">🏷️ tagihan</span>' : ''
+      ].filter(Boolean).join(' ');
+      /* kolom Saldo Awal hanya di tabel pemasukan — menambah saldo akhir laporan (boleh minus = utang/piutang) */
+      const kolomSaldo = jenis !== 'masuk' ? '' : (kS
+        ? `<td class="muted" style="font-size:12px;white-space:nowrap" title="Saldo awal akun kas khusus diatur per santri pada menu Data Santri">per santri</td>`
+        : `<td style="white-space:nowrap"><input type="number" class="ak-saldo" data-nama="${esc(nama)}" value="${Number(saldoMap[nama]) || 0}" step="any"
+             style="width:120px;padding:5px 7px" title="Saldo awal akun ini — boleh minus (utang), menambah/mengurangi saldo akhir pada Laporan Saldo &amp; Buku Besar"></td>`);
+      return `<tr>
+        <td>${esc(nama)} ${label}</td>
+        ${kolomSaldo}
+        <td class="actions">
+          ${kS ? '' : `<button class="btn btn-sm" data-akun-ubah="${esc(nama)}" title="Ubah nama akun">Ubah</button>`}
+          ${(kS || kT) ? '' : `<button class="btn btn-sm btn-danger" data-akun-hapus="${esc(nama)}" title="Hapus akun">Hapus</button>`}
+        </td></tr>`;
+    };
+    const isiKolom = (list, jenis) => {
+      if (!list || !list.length) { return '<p class="hint muted hint-status" style="padding:8px 0">Belum ada akun.</p>'; }
+      const head = jenis === 'masuk'
+        ? '<thead><tr><th>Akun</th><th>Saldo Awal (Rp)</th><th></th></tr></thead>'
+        : '<thead><tr><th>Akun</th><th></th></tr></thead>';
+      return `<table>${head}<tbody>${list.map(n => barisAkun(n, jenis)).join('')}</tbody></table>`;
+    };
+    $('#ak-tb-masuk').innerHTML   = isiKolom(AKUN.pemasukan, 'masuk');
+    $('#ak-tb-keluar').innerHTML  = isiKolom(AKUN.pengeluaran, 'keluar');
+    $$('[data-akun-ubah]').forEach(b => b.onclick = () => modalUbahAkun(b.dataset.akunUbah));
+    $$('[data-akun-hapus]').forEach(b => b.onclick = () => hapusAkun(b.dataset.akunHapus));
+    $$('.ak-saldo').forEach(inp => {
+      inp.onchange = async () => {
+        const nama = inp.dataset.nama;
+        const v = Number(inp.value) || 0;          /* boleh minus — saldo awal utang/piutang */
+        inp.disabled = true;
+        try {
+          await API.put('/api/akun', { nama_lama: nama, saldo_awal: v });
+          toast('Saldo awal "' + nama + '" = ' + fmt(v) + (v < 0 ? ' (minus — mengurangi saldo akhir laporan)' : ' — menambah saldo akhir laporan'));
+          loadAkun();
+        } catch (e) { toast(e.message, 'error'); inp.disabled = false; }
+      };
+    });
+  };
+
+  const modalUbahAkun = (nama) => {
+    openModal('Ubah Nama Akun', `
+      <div class="field full"><label>Nama saat ini</label><input value="${esc(nama)}" disabled></div>
+      <div class="field full"><label>Nama baru</label><input id="ak-nama-baru" value="${esc(nama)}"></div>
+      <p class="hint" style="margin-bottom:0">Perubahan nama ikut diterapkan ke seluruh jurnal, pembagian &amp; riwayat kas yang memakai akun ini — termasuk pemetaan tagihan iuran.</p>`,
+      `<button class="btn" onclick="closeModal()">Batal</button><button class="btn btn-primary" id="ak-ubah-ok">Simpan</button>`);
+    $('#ak-ubah-ok').onclick = async () => {
+      const baruNama = $('#ak-nama-baru').value.trim();
+      if (!baruNama) return toast('Nama baru wajib diisi', 'error');
+      if (baruNama === nama) return toast('Nama baru sama dengan nama lama', 'error');
+      const b = $('#ak-ubah-ok'); b.disabled = true;
+      try {
+        const r = await API.put('/api/akun', { nama_lama: nama, nama_baru: baruNama });
+        toast('Akun diubah → ' + r.nama_baru + (r.jurnal ? ' • ' + r.jurnal + ' jurnal disesuaikan' : ''));
+        closeModal(); loadAkun();
+      } catch (e) { toast(e.message, 'error'); b.disabled = false; }
+    };
+  };
+
+  const hapusAkun = async (nama) => {
+    if (!confirm('Hapus akun "' + nama + '"?\n\nAkun yang masih dipakai transaksi tidak bisa dihapus.')) return;
+    try {
+      const r = await API.del('/api/akun?nama=' + encodeURIComponent(nama));
+      toast('Akun "' + r.nama + '" dihapus'); loadAkun();
+    } catch (e) { toast(e.message, 'error'); }
+  };
+
+  $('#ak-add').onclick = () => {
+    openModal('Tambah Akun', `
+      <div class="form-grid">
+        <div class="field"><label>Jenis</label><select id="ak-jenis"><option value="masuk">Pemasukan</option><option value="keluar">Pengeluaran</option></select></div>
+        <div class="field grow"><label>Nama Akun</label><input id="ak-nama" placeholder="mis. Biaya Keamanan"></div>
+      </div>
+      <p class="hint" style="margin-bottom:0">Akun baru langsung muncul pada pilihan di form Jurnal Kas.</p>`,
+      `<button class="btn" onclick="closeModal()">Batal</button><button class="btn btn-primary" id="ak-tambah-ok">Simpan</button>`);
+    $('#ak-tambah-ok').onclick = async () => {
+      const nama = $('#ak-nama').value.trim();
+      if (!nama) return toast('Nama akun wajib diisi', 'error');
+      const b = $('#ak-tambah-ok'); b.disabled = true;
+      try {
+        await API.post('/api/akun', { jenis: $('#ak-jenis').value, nama });
+        toast('Akun "' + nama + '" ditambahkan'); closeModal(); loadAkun();
+      } catch (e) { toast(e.message, 'error'); b.disabled = false; }
+    };
+  };
+  loadAkun();
+    return;
+  }
+
+  /* --- 4. Akun Login (+ Kunci Portal Wali) --- */
+  if (sub === 'login') {
+    content.innerHTML = `
+    <div id="akun-login"></div>
+
+    <div class="card mt" id="sec-portal">
+      <div class="card-head"><h3>🔗 Kunci Portal Wali (Server-to-Server)</h3></div>
+      <div class="card-pad">
+        <p class="hint" style="margin-top:0">Kunci rahasia yang dipakai <strong>Portal Wali</strong> untuk mengambil data santri dari aplikasi ini (sinkronisasi santri &amp; menu Keuangan) lewat header <code>X-Portal-Key</code>. Kunci ini <strong>harus sama persis</strong> dengan <code>PORTAL_WALI_KEY</code> di <code>api/.env</code> Portal Wali (minimal 16 karakter). Alternatifnya, taruh kunci yang sama di file <code>data/.portal_key</code> atau di <code>.env</code> (<code>PORTAL_WALI_KEY=...</code>) pada folder aplikasi ini — salah satu sumber yang cocok sudah diterima.</p>
+        <div class="form-grid">
+          <div class="field"><label>Kunci Portal Wali (X-Portal-Key)</label>
+            <input id="pw-key" type="password" placeholder="minimal 16 karakter — samakan dengan PORTAL_WALI_KEY di Portal" value="${esc(p.portal_wali_key || '')}" autocomplete="off"></div>
+        </div>
+        <div class="flex" style="gap:8px;flex-wrap:wrap">
+          <button class="btn btn-primary" id="pw-simpan">💾 Simpan Kunci</button>
+        </div>
+        <p class="hint" id="pw-pesan" style="margin-bottom:0"></p>
+      </div>
+    </div>`;
+
+  /* --- Kunci Portal Wali (X-Portal-Key server-to-server) --- */
+  const pwSimpanBtn = $('#pw-simpan');
+  if (pwSimpanBtn) pwSimpanBtn.onclick = async () => {
+    pwSimpanBtn.disabled = true;
+    try {
+      const key = ($('#pw-key').value || '').trim();
+      if (key.length > 0 && key.length < 16) { toast('Kunci Portal Wali minimal 16 karakter', 'error'); return; }
+      await API.put('/api/pengaturan', { portal_wali_key: key });
+      p.portal_wali_key = key;
+      toast('Kunci Portal Wali disimpan — samakan dengan PORTAL_WALI_KEY di Portal Wali');
+    } catch (e) { toast(e.message, 'error'); }
+    finally { pwSimpanBtn.disabled = false; }
+  };
+
+    pageAkun();
+    return;
+  }
+
+  /* --- 5. Backup, Restore & Data Demo --- */
+  if (sub === 'backup') {
+    content.innerHTML = `
+    <div class="grid grid-3" id="sec-backup">
+      <div class="card card-pad">
+        <strong>⬇️ Backup Data</strong>
+        <p class="muted" style="margin:8px 0 12px;font-size:12.5px">Unduh seluruh data (santri, kas, iuran) sebagai file JSON.</p>
+        <button class="btn btn-block" id="b-backup">Unduh Backup</button>
+      </div>
+      <div class="card card-pad">
+        <strong>⬆️ Restore Data</strong>
+        <p class="muted" style="margin:8px 0 12px;font-size:12.5px">Pulihkan data dari file backup JSON. Data saat ini akan ditimpa.</p>
+        <input type="file" id="b-file" accept="application/json" hidden>
+        <button class="btn btn-block" id="b-restore">Pilih File Backup</button>
+      </div>
+      <div class="card card-pad">
+        <strong>🧪 Data Demo</strong>
+        <p class="muted" style="margin:8px 0 12px;font-size:12.5px">Muat contoh data (30 santri, kas & iuran 3 bulan) untuk mencoba aplikasi.</p>
+        <button class="btn btn-gold btn-block" id="b-demo">Muat Data Demo</button>
+      </div>
+    </div>`;
+
+  $('#b-backup').onclick = () => { window.location.href = apiUrl('/api/backup'); };
+  $('#b-restore').onclick = () => $('#b-file').click();
+  $('#b-file').onchange = async (e) => {
+    const file = e.target.files[0]; if (!file) return;
+    try {
+      const text = await file.text();
+      const data = JSON.parse(text);
+      if (!confirm('Timpa seluruh data saat ini dengan isi backup ini?')) return;
+      const r = await API.post('/api/restore', data);
+      toast(r.pesan); loadHeader(); refreshSaldo(); pagePengaturan();
+    } catch (err) { toast('File tidak valid: ' + err.message, 'error'); }
+    e.target.value = '';
+  };
+  $('#b-demo').onclick = async () => {
+    if (!confirm('Muat data demo? Data saat ini akan ditimpa.')) return;
+    try { const r = await API.post('/api/demo'); toast(r.pesan); loadHeader(); refreshSaldo(); pagePengaturan(); }
+    catch (e) { toast(e.message, 'error'); }
+  };
+    return;
+  }
+
+  /* --- 6. Koneksi WhatsApp --- */
+  if (sub === 'wa') {
+    content.innerHTML = `
+    <div class="card" id="sec-wa">
+      <div class="card-head"><h3>🔗 Koneksi WhatsApp</h3><span class="badge belum" id="wa-status">…</span></div>
+      <div class="card-pad">
+        <p class="hint" style="margin-top:0">Bot WA (folder <code>bot/</code>) mengirim laporan &amp; rekap tagihan ke WhatsApp wali.<br>
+          Jalankan bot: dobel-klik <code>bot/run.bat</code> (latar belakang, auto-restart) atau <code>bot/start.bat</code> (depan); di hosting lewat cPanel → Setup Node.js App.<br>
+          Status &amp; QR dibaca langsung dari file — tanpa pengaturan apa pun di sini.</p>
+        <div class="wb-baris">
+          <span class="wb-switch" id="wb-switch"></span>
+          <span id="wb-aktif-label">WhatsApp Aktif: <strong>—</strong></span>
+        </div>
+        <div class="wb-baris" style="margin-top:8px">
+          <span class="wb-switch" id="wk-switch" role="switch" title="Klik untuk on/off"></span>
+          <span id="wk-label">WA Otomatis Pengeluaran Akun Khusus: <strong>—</strong></span>
+        </div>
+        <p class="hint" style="margin:4px 0 12px">Saat <strong>AKTIF</strong>, setiap kas keluar dengan sumber dana <strong>uang saku / tabungan / tagihan lain</strong> otomatis mengantre pesan info (nama, nominal, sisa saldo) ke WA wali santri — nomor dari Data Santri. Sakelar ini berlaku untuk entry, edit &amp; pembagian massal.</p>
+        <div class="field" style="max-width:420px;margin:0 0 10px">
+          <label>Nomor tujuan Tes Koneksi — pesan percobaan dikirim sungguhan lewat WhatsApp</label>
+          <input id="wb-tes-no" placeholder="083875654948" value="083875654948" inputmode="tel" autocomplete="tel">
+        </div>
+        <div class="flex" style="gap:8px;flex-wrap:wrap">
+          <button class="btn" id="wb-cek">🔍 Muat Ulang Status</button>
+          <button class="btn" id="wb-tes">⚡ Tes Koneksi (Kirim Pesan)</button>
+          <button class="btn" id="wb-run" title="Latar belakang + auto-restart (run.bat)">▶️ Nyalakan (Run)</button>
+          <button class="btn" id="wb-start" title="Jendela depan: QR/console tampil (start.bat)">🖥️ Nyalakan (Start)</button>
+          <button class="btn" id="wb-coba" title="Lanjutkan auto-reconnect yang sudah berhenti (anti-loop putus-putus)">▶ Coba Sambungkan</button>
+          <button class="btn btn-danger" id="wa-logout">⏏️ Logout WhatsApp</button>
+        </div>
+        <div class="wa-qr-box" style="margin-top:14px">
+          <p class="hint" id="wa-scan-hint" style="color:#b45309;font-weight:600;margin:0 0 8px" hidden>Belum terhubung — scan QR di bawah dari WhatsApp di HP admin.</p>
+          <div id="wa-qr" class="wa-qr-cv"><div class="wa-qr-ph">Menunggu QR<br>dari bot…</div></div>
+          <p class="hint" id="wa-qr-hint" style="margin:8px 0 0" hidden>Menunggu QR dari bot…</p>
+        </div>
+        <p class="hint muted" id="wa-updated" style="margin-top:8px"></p>
+        <div class="wb-antrian">
+          <div style="flex:1;min-width:260px">
+            <div style="font-size:13.5px">Status Antrian Pengiriman: <span id="wb-antri-txt">memuat…</span></div>
+            <p class="hint" id="wb-antri-sub" style="margin:4px 0 0">—</p>
+          </div>
+          <div class="flex" style="gap:8px">
+            <button class="btn" id="wb-antri-refresh">Perbarui Antrian</button>
+            <button class="btn btn-danger" id="wb-antri-batal" disabled>Batalkan Pengiriman</button>
+          </div>
+          <div style="flex:1 1 100%;min-width:260px;margin-top:6px">
+            <div style="font-size:13.5px"><strong>📜 Log Antre Terakhir</strong> <span class="hint" id="wb-log-judul" style="font-weight:400"></span></div>
+            <p class="hint" id="wb-antri-log" style="margin:4px 0 0;white-space:pre-line">Belum ada peristiwa.</p>
+          </div>
+        </div>
+        <div class="field mt" style="max-width:640px">
+          <label>Kunci sinkron — untuk bot cadangan di komputer lain (kolom <code>sync_key</code> di <code>bot/config.json</code>)</label>
+          <div class="flex" style="gap:8px">
+            <input id="wa-sync-key" readonly value="" placeholder="otomatis dibuat — muat ulang status bila kosong" style="flex:1;font-family:monospace" autocomplete="off">
+            <button class="btn" id="wa-sync-copy" type="button">📋 Salin</button>
+          </div>
+          <span class="hint">Agar QR bot di komputer lokal tampil di panel hosting: isi <code>sync_url</code> (alamat <code>api.php</code> hosting) + <code>sync_key</code> ini pada <code>bot/config.json</code> di komputer lokal, lalu jalankan bot. Server menolak sinkron selama bot hosting masih heartbeat segar — panel selalu menampilkan bot yang lebih dulu aktif (tak ada QR bolak-balik).</span>
+        </div>
+        <div class="field mt" style="max-width:100%">
+          <label>✏️ Format Pesan Otomatis — teks yang dikirim bot ke WA wali (4 jenis)</label>
+          <p class="hint" style="margin:0 0 8px">Kosongkan kolom = memakai <strong>format bawaan</strong>. Tulis <code>{placeholder}</code> untuk menyisipkan data transaksi; baris yang hanya berisi placeholder kosong otomatis dihapus. Klik judul untuk membuka/menutup, lalu <strong>💾 Simpan Format</strong>.</p>
+          <details><summary style="cursor:pointer;font-weight:600">🧾 Kwitansi penerimaan (kas masuk → wali)</summary>
+            <textarea id="fmt-kwitansi" rows="9" style="width:100%;font-family:monospace;font-size:12.5px;margin-top:6px" placeholder="${esc(FMT_DEFAULT.kwitansi)}">${esc(p.fmt_kwitansi || '')}</textarea>
+            <span class="hint">Placeholder: <code>{nama}</code> <code>{no_bkm}</code> <code>{tanggal}</code> <code>{nominal}</code> <code>{rincian}</code> (daftar item tagihan) <code>{kelas}</code> (diawali "•", kosong bila tidak ada) <code>{pesantren}</code></span>
+          </details>
+          <details style="margin-top:6px"><summary style="cursor:pointer;font-weight:600">💸 Info kas keluar akun khusus (uang saku/tabungan/tagihan lain)</summary>
+            <textarea id="fmt-kas" rows="11" style="width:100%;font-family:monospace;font-size:12.5px;margin-top:6px" placeholder="${esc(FMT_DEFAULT.kas)}">${esc(p.fmt_kas || '')}</textarea>
+            <span class="hint">Placeholder: <code>{judul}</code> (Uang Saku/Tabungan/…) <code>{nama}</code> <code>{tanggal}</code> <code>{waktu}</code> <code>{keterangan}</code> <code>{nominal}</code> <code>{sisa}</code> (sisa saldo; "Rp -" bila 0)</span>
+          </details>
+          <details style="margin-top:6px"><summary style="cursor:pointer;font-weight:600">📋 Rekap tagihan (tombol Kirim Rekap / mode semua)</summary>
+            <textarea id="fmt-rekap" rows="8" style="width:100%;font-family:monospace;font-size:12.5px;margin-top:6px" placeholder="${esc(FMT_DEFAULT.rekap)}">${esc(p.fmt_rekap || '')}</textarea>
+            <span class="hint">Placeholder: <code>{nama}</code> <code>{kelas}</code> (diawali "(", kosong bila tidak ada) <code>{tanggal}</code> <code>{rincian}</code> (daftar sisa tagihan atau keterangan lunas) <code>{total}</code> (baris dihapus saat lunas) <code>{pesantren}</code></span>
+          </details>
+          <details style="margin-top:6px"><summary style="cursor:pointer;font-weight:600">📨 Surat tagihan (kirim WhatsApp dari halaman Surat Tagihan)</summary>
+            <textarea id="fmt-surat" rows="10" style="width:100%;font-family:monospace;font-size:12.5px;margin-top:6px" placeholder="${esc(FMT_DEFAULT.surat)}">${esc(p.fmt_surat || '')}</textarea>
+            <span class="hint">Placeholder: <code>{nama}</code> (wali) <code>{nomor}</code> <code>{nominal}</code> (" sebesar Rp …", kosong bila tanpa nominal) <code>{pesantren}</code></span>
+          </details>
+          <div class="flex" style="gap:8px;margin-top:10px">
+            <button class="btn btn-primary" id="fmt-simpan">💾 Simpan Format</button>
+            <button class="btn" id="fmt-reset" title="Kosongkan keempat kolom lalu simpan (kembali ke format bawaan)">↩️ Kembalikan ke Format Bawaan</button>
+          </div>
+        </div>
+      </div>
+    </div>`;
 
   /* --- status WhatsApp: QR barcode (tampil hanya saat WA belum terhubung) ---
      Bot menulis data/wa.json langsung (status + heartbeat tiap 30 detik) —
@@ -11980,19 +12153,6 @@ async function pagePengaturan() {
     const sw = $('#wb-switch'); if (sw) sw.classList.toggle('on', !!aktif);
     const lb = $('#wb-aktif-label');
     if (lb) lb.innerHTML = 'WhatsApp Aktif: <strong>' + esc(teks || (aktif ? 'Aktif' : 'Tidak Aktif')) + '</strong>';
-  };
-  /* --- Kunci Portal Wali (X-Portal-Key server-to-server) --- */
-  const pwSimpanBtn = $('#pw-simpan');
-  if (pwSimpanBtn) pwSimpanBtn.onclick = async () => {
-    pwSimpanBtn.disabled = true;
-    try {
-      const key = ($('#pw-key').value || '').trim();
-      if (key.length > 0 && key.length < 16) { toast('Kunci Portal Wali minimal 16 karakter', 'error'); return; }
-      await API.put('/api/pengaturan', { portal_wali_key: key });
-      p.portal_wali_key = key;
-      toast('Kunci Portal Wali disimpan — samakan dengan PORTAL_WALI_KEY di Portal Wali');
-    } catch (e) { toast(e.message, 'error'); }
-    finally { pwSimpanBtn.disabled = false; }
   };
 
   const wbCek = async (senyap) => {
@@ -12188,6 +12348,47 @@ async function pagePengaturan() {
 
   wbAntrian();
   wbCek(true).catch(() => {});
+    return;
+  }
+
+  /* --- 7. Arsip Google Drive --- */
+  if (sub === 'drive') {
+    content.innerHTML = `
+    <div class="card" id="sec-drive">
+      <div class="card-head"><h3>☁️ Arsip Google Drive</h3><span class="badge belum" id="gd-badge">…</span></div>
+      <div class="card-pad">
+        <p class="hint" style="margin-top:0">Foto bukti transfer, foto nota, tanda tangan penerima &amp; PNG kwitansi disalin ke <strong>folder Google Drive</strong> milik pesantren; file di hosting dipangkas otomatis setelah N hari sehingga hosting tidak membengkak. Cetak, pratinjau &amp; kirim WhatsApp tetap memakai gambar resolusi penuh — bila file lokal sudah dipangkas, server mengambilnya kembali dari Drive. Arsip Drive tidak ikut terhapus saat foto dihapus dari jurnal.</p>
+        <div class="form-grid">
+          <div class="field full"><label>ID Folder Tujuan</label>
+            <input id="gd-folder" placeholder="1AbCdEfGhIjKlMnOpQrStUvWxYz" value="${esc(p.gdrive_folder || '')}" autocomplete="off">
+            <span class="hint">Buka folder di Drive, lalu salin ID dari URL: <code>drive.google.com/drive/folders/<strong>IDI_NI</strong></code> — atau tekan <em>Daftar Folder</em> untuk memilih.</span></div>
+          <div class="field"><label>Pangkas file lokal setelah (hari)</label>
+            <input type="number" id="gd-cache" min="0" max="3650" step="1" value="${Number(p.gdrive_cache_hari ?? 90)}">
+            <span class="hint">0 = file lokal tidak pernah dipangkas (Drive tetap jadi salinan cadangan).</span></div>
+          <div class="field"><label>Ringkasan</label>
+            <div class="hint" id="gd-info" style="padding-top:6px">memuat…</div></div>
+        </div>
+        <div class="wb-baris">
+          <span class="wb-switch" id="gd-switch"></span>
+          <span id="gd-aktif-label">Arsip Drive: <strong>—</strong></span>
+        </div>
+        <div class="flex" style="gap:8px;flex-wrap:wrap">
+          <button class="btn btn-primary" id="gd-simpan">💾 Simpan Pengaturan</button>
+          <button class="btn" id="gd-uji">🔍 Tes Koneksi</button>
+          <button class="btn" id="gd-folder-list">📁 Daftar Folder</button>
+          <button class="btn" id="gd-pangkas">🧹 Unggah &amp; Pangkas Sekarang</button>
+        </div>
+        <div class="field mt"><label>Kunci Service Account (file JSON)</label>
+          <input type="file" id="gd-sa-file" accept=".json,application/json" hidden>
+          <div class="flex" style="gap:8px;flex-wrap:wrap">
+            <button class="btn" id="gd-sa-pick">🔑 Pilih file JSON</button>
+            <span class="hint" id="gd-sa-info" style="align-self:center">belum ada kunci</span>
+          </div>
+          <span class="hint">Ambil dari Google Cloud Console → <em>APIs &amp; Services → Credentials → Service account → Keys → Create new key (JSON)</em>. File disimpan di <code>data/gdrive-sa.json</code> dan tidak ikut terbaca publik. Jangan lupa aktifkan <strong>Google Drive API</strong> dan share folder tujuan ke <em>email service account</em> sebagai <strong>Editor</strong>.</span>
+        </div>
+        <p class="hint muted" id="gd-pesan" style="margin-bottom:0"></p>
+      </div>
+    </div>`;
 
   /* --- Arsip Google Drive (folder tujuan + kunci service account + pangkas cache) --- */
   let gdAktif = (p.gdrive_aktif === '1');
@@ -12296,184 +12497,25 @@ async function pagePengaturan() {
       gdRender(r);
     } catch (e) { toast(e.message, 'error'); }
   };
+    return;
+  }
 
-  const loadKat = async () => {
-    const kat = await API.get('/api/kategori');
-    const kotak = $('#k-list');
-    if (!kotak) return;   /* sudah pindah halaman selesai memuat */
-    kotak.innerHTML = `<table><tbody>${kat.map(k => `
-      <tr>
-        <td><span class="kat-dot" style="background:${k.warna}"></span>${esc(k.nama)}</td>
-        <td><span class="badge ${k.jenis}">${k.jenis === 'masuk' ? 'Masuk' : 'Keluar'}</span></td>
-        <td class="actions"><button class="btn btn-sm btn-danger" data-delk="${k.id}">Hapus</button></td>
-      </tr>`).join('')}</tbody></table>`;
-    $$('[data-delk]').forEach(b => b.onclick = async () => {
-      if (!confirm('Hapus kategori ini?')) return;
-      try { await API.del('/api/kategori/' + b.dataset.delk); toast('Kategori dihapus'); loadKat(); }
-      catch (e) { toast(e.message, 'error'); }
-    });
-  };
-  loadKat();
+  /* --- 8. Zona Berbahaya --- */
+  if (sub === 'zona') {
+    content.innerHTML = `
+    <div class="card card-pad" id="sec-zona" style="border-color:#fecaca">
+      <strong style="color:var(--red)">⚠️ Zona Berbahaya</strong>
+      <p class="muted" style="margin:8px 0 12px;font-size:12.5px">Kosongkan <em>seluruh</em> data aplikasi (santri, kas, iuran, kategori). Tindakan ini tidak bisa dibatalkan.</p>
+      <button class="btn btn-danger" id="b-reset">🗑️ Kosongkan Semua Data</button>
+    </div>`;
 
-  $('#k-add').onclick = () => {
-    openModal('Tambah Kategori', `
-      <div class="form-grid">
-        <div class="field full"><label>Nama</label><input id="k-nama" placeholder="mis. Kendaraan"></div>
-        <div class="field"><label>Jenis</label><select id="k-jenis"><option value="masuk">Pemasukan</option><option value="keluar">Pengeluaran</option></select></div>
-        <div class="field"><label>Warna</label><input type="color" id="k-warna" value="#0ea5e9" style="height:40px;padding:3px"></div>
-      </div>`,
-      `<button class="btn" onclick="closeModal()">Batal</button><button class="btn btn-primary" id="k-save">Simpan</button>`);
-    $('#k-save').onclick = async () => {
-      const nama = $('#k-nama').value.trim();
-      if (!nama) return toast('Nama kategori wajib diisi', 'error');
-      try { await API.post('/api/kategori', { nama, jenis: $('#k-jenis').value, warna: $('#k-warna').value }); toast('Kategori ditambah'); closeModal(); loadKat(); }
-      catch (e) { toast(e.message, 'error'); }
-    };
-  };
-
-  /* --- Kelola akun pemasukan / pengeluaran --- */
-  let AKUN = null;
-  const loadAkun = async () => {
-    try { AKUN = await API.get('/api/akun'); }
-    catch (e) { return toast(e.message, 'error'); }
-    if (!$('#ak-tb-masuk')) return;   /* sudah pindah halaman selesai memuat */
-    const sistem = new Set(AKUN.sistem || []), terikat = new Set(AKUN.terikat || []), baru = new Set(AKUN.baru || []);
-    const saldoMap = AKUN.saldo || {};
-    const barisAkun = (nama, jenis) => {
-      const kS = sistem.has(nama), kT = terikat.has(nama);
-      const label = [
-        baru.has(nama) ? '<span class="badge cash" title="Akun tambahan">baru</span>' : '',
-        kS ? '<span class="badge bank" title="Akun sistem kas khusus — tidak bisa diubah/dihapus">🔒 sistem</span>' : '',
-        (!kS && kT) ? '<span class="badge belum" title="Dipakai pemetaan tagihan iuran — tidak bisa dihapus">🏷️ tagihan</span>' : ''
-      ].filter(Boolean).join(' ');
-      /* kolom Saldo Awal hanya di tabel pemasukan — menambah saldo akhir laporan (boleh minus = utang/piutang) */
-      const kolomSaldo = jenis !== 'masuk' ? '' : (kS
-        ? `<td class="muted" style="font-size:12px;white-space:nowrap" title="Saldo awal akun kas khusus diatur per santri pada menu Data Santri">per santri</td>`
-        : `<td style="white-space:nowrap"><input type="number" class="ak-saldo" data-nama="${esc(nama)}" value="${Number(saldoMap[nama]) || 0}" step="any"
-             style="width:120px;padding:5px 7px" title="Saldo awal akun ini — boleh minus (utang), menambah/mengurangi saldo akhir pada Laporan Saldo &amp; Buku Besar"></td>`);
-      return `<tr>
-        <td>${esc(nama)} ${label}</td>
-        ${kolomSaldo}
-        <td class="actions">
-          ${kS ? '' : `<button class="btn btn-sm" data-akun-ubah="${esc(nama)}" title="Ubah nama akun">Ubah</button>`}
-          ${(kS || kT) ? '' : `<button class="btn btn-sm btn-danger" data-akun-hapus="${esc(nama)}" title="Hapus akun">Hapus</button>`}
-        </td></tr>`;
-    };
-    const isiKolom = (list, jenis) => {
-      if (!list || !list.length) { return '<p class="hint muted hint-status" style="padding:8px 0">Belum ada akun.</p>'; }
-      const head = jenis === 'masuk'
-        ? '<thead><tr><th>Akun</th><th>Saldo Awal (Rp)</th><th></th></tr></thead>'
-        : '<thead><tr><th>Akun</th><th></th></tr></thead>';
-      return `<table>${head}<tbody>${list.map(n => barisAkun(n, jenis)).join('')}</tbody></table>`;
-    };
-    $('#ak-tb-masuk').innerHTML   = isiKolom(AKUN.pemasukan, 'masuk');
-    $('#ak-tb-keluar').innerHTML  = isiKolom(AKUN.pengeluaran, 'keluar');
-    $$('[data-akun-ubah]').forEach(b => b.onclick = () => modalUbahAkun(b.dataset.akunUbah));
-    $$('[data-akun-hapus]').forEach(b => b.onclick = () => hapusAkun(b.dataset.akunHapus));
-    $$('.ak-saldo').forEach(inp => {
-      inp.onchange = async () => {
-        const nama = inp.dataset.nama;
-        const v = Number(inp.value) || 0;          /* boleh minus — saldo awal utang/piutang */
-        inp.disabled = true;
-        try {
-          await API.put('/api/akun', { nama_lama: nama, saldo_awal: v });
-          toast('Saldo awal "' + nama + '" = ' + fmt(v) + (v < 0 ? ' (minus — mengurangi saldo akhir laporan)' : ' — menambah saldo akhir laporan'));
-          loadAkun();
-        } catch (e) { toast(e.message, 'error'); inp.disabled = false; }
-      };
-    });
-  };
-
-  const modalUbahAkun = (nama) => {
-    openModal('Ubah Nama Akun', `
-      <div class="field full"><label>Nama saat ini</label><input value="${esc(nama)}" disabled></div>
-      <div class="field full"><label>Nama baru</label><input id="ak-nama-baru" value="${esc(nama)}"></div>
-      <p class="hint" style="margin-bottom:0">Perubahan nama ikut diterapkan ke seluruh jurnal, pembagian &amp; riwayat kas yang memakai akun ini — termasuk pemetaan tagihan iuran.</p>`,
-      `<button class="btn" onclick="closeModal()">Batal</button><button class="btn btn-primary" id="ak-ubah-ok">Simpan</button>`);
-    $('#ak-ubah-ok').onclick = async () => {
-      const baruNama = $('#ak-nama-baru').value.trim();
-      if (!baruNama) return toast('Nama baru wajib diisi', 'error');
-      if (baruNama === nama) return toast('Nama baru sama dengan nama lama', 'error');
-      const b = $('#ak-ubah-ok'); b.disabled = true;
-      try {
-        const r = await API.put('/api/akun', { nama_lama: nama, nama_baru: baruNama });
-        toast('Akun diubah → ' + r.nama_baru + (r.jurnal ? ' • ' + r.jurnal + ' jurnal disesuaikan' : ''));
-        closeModal(); loadAkun();
-      } catch (e) { toast(e.message, 'error'); b.disabled = false; }
-    };
-  };
-
-  const hapusAkun = async (nama) => {
-    if (!confirm('Hapus akun "' + nama + '"?\n\nAkun yang masih dipakai transaksi tidak bisa dihapus.')) return;
-    try {
-      const r = await API.del('/api/akun?nama=' + encodeURIComponent(nama));
-      toast('Akun "' + r.nama + '" dihapus'); loadAkun();
-    } catch (e) { toast(e.message, 'error'); }
-  };
-
-  $('#ak-add').onclick = () => {
-    openModal('Tambah Akun', `
-      <div class="form-grid">
-        <div class="field"><label>Jenis</label><select id="ak-jenis"><option value="masuk">Pemasukan</option><option value="keluar">Pengeluaran</option></select></div>
-        <div class="field grow"><label>Nama Akun</label><input id="ak-nama" placeholder="mis. Biaya Keamanan"></div>
-      </div>
-      <p class="hint" style="margin-bottom:0">Akun baru langsung muncul pada pilihan di form Jurnal Kas.</p>`,
-      `<button class="btn" onclick="closeModal()">Batal</button><button class="btn btn-primary" id="ak-tambah-ok">Simpan</button>`);
-    $('#ak-tambah-ok').onclick = async () => {
-      const nama = $('#ak-nama').value.trim();
-      if (!nama) return toast('Nama akun wajib diisi', 'error');
-      const b = $('#ak-tambah-ok'); b.disabled = true;
-      try {
-        await API.post('/api/akun', { jenis: $('#ak-jenis').value, nama });
-        toast('Akun "' + nama + '" ditambahkan'); closeModal(); loadAkun();
-      } catch (e) { toast(e.message, 'error'); b.disabled = false; }
-    };
-  };
-  loadAkun();
-
-  $('#b-backup').onclick = () => { window.location.href = apiUrl('/api/backup'); };
-  $('#b-restore').onclick = () => $('#b-file').click();
-  $('#b-file').onchange = async (e) => {
-    const file = e.target.files[0]; if (!file) return;
-    try {
-      const text = await file.text();
-      const data = JSON.parse(text);
-      if (!confirm('Timpa seluruh data saat ini dengan isi backup ini?')) return;
-      const r = await API.post('/api/restore', data);
-      toast(r.pesan); loadHeader(); refreshSaldo(); pagePengaturan();
-    } catch (err) { toast('File tidak valid: ' + err.message, 'error'); }
-    e.target.value = '';
-  };
-  $('#b-demo').onclick = async () => {
-    if (!confirm('Muat data demo? Data saat ini akan ditimpa.')) return;
-    try { const r = await API.post('/api/demo'); toast(r.pesan); loadHeader(); refreshSaldo(); pagePengaturan(); }
-    catch (e) { toast(e.message, 'error'); }
-  };
   $('#b-reset').onclick = async () => {
     if (!confirm('Yakin ingin MENGOSONGKAN semua data? Ketik tidak bisa dibatalkan.')) return;
     if (!confirm('Konfirmasi terakhir: hapus semua data santri, kas, dan iuran?')) return;
     try { const r = await API.post('/api/reset'); toast(r.pesan); loadHeader(); refreshSaldo(); pagePengaturan(); }
     catch (e) { toast(e.message, 'error'); }
   };
-
-  /* --- submenu pindah ke sidebar: datang dari item (#/pengaturan/<bagian>) = gulir
-         halus ke bagian itu (nav sticky lama + scrollspy sudah dihapus) --- */
-  const subMasukSet = STATE.subEntry; STATE.subEntry = null;
-  const PENG_SEC = {
-    profil: 'sec-profil', kategori: 'sec-kategori', akun: 'sec-akun', login: 'akun-login',
-    backup: 'sec-backup', wa: 'sec-wa', drive: 'sec-drive', zona: 'sec-zona',
-  };
-  const idSec = PENG_SEC[subMasukSet];
-  if (idSec) {
-    requestAnimationFrame(() => {
-      const el = document.getElementById(idSec);
-      if (!el) return;
-      const topH = $('.topbar') ? $('.topbar').offsetHeight : 0;
-      window.scrollTo({ top: Math.max(0, el.getBoundingClientRect().top + window.scrollY - topH - 10), behavior: 'smooth' });
-    });
   }
-
-  pageAkun();
 }
 
 /* =========================================================
