@@ -6286,9 +6286,11 @@ if ($p === 'kaskus-keluar') {
         if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $tanggal)) { fail('Tanggal tidak valid'); }
         if ($nominal === null || $nominal <= 0) { fail('Nominal harus lebih dari 0'); }
 
-        $kasAdmin = (float)hitung_saldo($db)['saldo'];
+        /* Cek Saldo CASH admin (bukan hitung_saldo yang ikut terkurangi pengeluaran
+           UPJ non-tarik tunai serta masih memuat bank & saldo awal non-tunai). */
+        $kasAdmin = (float)saldo_bank_cash($db)['Cas'];
         if ($nominal > $kasAdmin) {
-            fail('Saldo kas admin tidak mencukupi — saldo saat ini ' . rupiah($kasAdmin));
+            fail('Saldo CASH admin tidak mencukupi — saldo saat ini ' . rupiah($kasAdmin));
         }
 
         $akunKeluar = 'Tarik Tunai Kas Admin';
