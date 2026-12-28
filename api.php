@@ -3223,6 +3223,71 @@ if ($p === 'santri') {
         out(['ok' => true, 'dibuat' => $dibuat, 'diperbarui' => $diperbarui, 'dilewati' => $dilewati, 'kolom_baru' => $kolomBaru, 'pesan' => $pesan]);
     }
 
+    /* ---------- Isi Tagihan Massal / Kumulatif (satu kolom → banyak santri) ---------- */
+    if ($method === 'POST' && $act === 'tagihan-massal') {
+        $kolom   = trim((string)($body['kolom'] ?? ''));
+        $mode    = (string)($body['mode'] ?? 'ganti');
+        $nominal = angka_import($body['nominal'] ?? null);
+        $idsRaw  = isset($body['ids']) && is_array($body['ids']) ? $body['ids'] : [];
+
+        if (!in_array($mode, ['ganti', 'tambah'], true)) { fail('Mode tidak valid (ganti | tambah)'); }
+        if ($nominal === null || $nominal < 0) { fail('Nominal tidak valid (minimal 0)'); }
+        if ($mode === 'tambah' && $nominal <= 0) { fail('Nominal tambahan harus lebih dari 0'); }
+
+        $metaKolom = null;
+        foreach (jenis_tagihan_list($db) as $k) {
+            if ((string)$k['key'] === $kolom) { $metaKolom = $k; break; }
+        }
+        if ($metaKolom === null) { fail('Kolom tagihan tidak valid'); }
+
+        $ids = [];
+        foreach ($idsRaw as $x) {
+            $sid = trim((string)$x);
+            if ($sid !== '') { $ids[$sid] = true; }
+        }
+        if (!$ids) { fail('Pilih minimal satu santri'); }
+
+        $idxById = [];
+        foreach ($db['santri'] as $i => $row) {
+            $idxById[(string)($row['id'] ?? '')] = $i;
+        }
+
+        $diubah = 0; $tidakDitemukan = 0;
+        $isCustom = ((string)($metaKolom['grup'] ?? '') === 'custom');
+        foreach (array_keys($ids) as $sid) {
+            if (!isset($idxById[$sid])) { $tidakDitemukan++; continue; }
+            $i = $idxById[$sid];
+            $s = santri_bersih($db['santri'][$i], $db);
+            if (!$isCustom && array_key_exists($kolom, $s)) {
+                $lama = (float)$s[$kolom];
+                $s[$kolom] = ($mode === 'tambah') ? ($lama + $nominal) : $nominal;
+            } else {
+                $lama = (float)($s['custom'][$kolom] ?? 0);
+                $s['custom'][$kolom] = ($mode === 'tambah') ? ($lama + $nominal) : $nominal;
+            }
+            $db['santri'][$i] = $s;
+            $diubah++;
+        }
+        if ($diubah === 0) { fail('Tidak ada santri yang cocok', 404); }
+
+        db_save($db);
+        $namaKolom = (string)$metaKolom['nama'];
+        $pesan = 'Tagihan "' . $namaKolom . '" berhasil '
+               . ($mode === 'tambah' ? 'ditambahkan ' : 'diisi ')
+               . rupiah($nominal) . ' untuk ' . $diubah . ' santri';
+        if ($tidakDitemukan > 0) { $pesan .= ' (' . $tidakDitemukan . ' ID tidak ditemukan)'; }
+        out([
+            'ok'              => true,
+            'kolom'           => $kolom,
+            'nama_kolom'      => $namaKolom,
+            'mode'            => $mode,
+            'nominal'         => $nominal,
+            'diubah'          => $diubah,
+            'tidak_ditemukan' => $tidakDitemukan,
+            'pesan'           => $pesan,
+        ]);
+    }
+
     if ($method === 'GET') {
         $q      = isset($_GET['q']) ? trim((string)$_GET['q']) : '';
         $status = isset($_GET['status']) ? (string)$_GET['status'] : '';

@@ -8450,6 +8450,7 @@ async function pageSantri() {
       </select></div>
       <button class="btn" id="s-reset">Reset</button>
       <button class="btn" id="s-kolom">⚙️ Kolom Custom</button>
+      <button class="btn" id="s-massal" title="Isi nominal satu kolom tagihan (mis. Study Tour, SPP, Bimbel, kolom custom) sekaligus ke banyak santri">📋 Isi Massal</button>
       <button class="btn" id="s-tpl">⬇ Template</button>
       <button class="btn" id="s-csv">⬇ CSV</button>
       <button class="btn btn-gold" id="s-import">📥 Import Excel</button>
@@ -8502,6 +8503,7 @@ async function pageSantri() {
   });
   $('#s-import').onclick = () => importSantri(custom);
   $('#s-kolom').onclick = () => kelolaKolom(custom);
+  $('#s-massal').onclick = () => modalTagihanMassal(list, custom, f.kelas);
   $('#s-tpl').onclick = () => unduhTemplateSantri(custom);
   $('#s-csv').onclick = () => exportSantriCsv((indeksTerlihat('#s-tbl') || rows.map((_, i) => i)).map(i => rows[i]), custom);
 }
@@ -8568,6 +8570,209 @@ function formSantri(s, custom) {
       toast('Data santri tersimpan'); closeModal(); pageSantri();
     } catch (e) { toast(e.message, 'error'); }
   };
+}
+
+/* ---------- Isi Tagihan Massal / Kumulatif ---------- */
+function modalTagihanMassal(list, custom, kelasAwal) {
+  list = Array.isArray(list) ? list : [];
+  custom = Array.isArray(custom) ? custom : (STATE.santriCustom || []);
+  const kelasUnik = [...new Set(list.map(s => s.kelas || '-'))].sort((a, b) => a.localeCompare(b));
+  const kelasInit = (kelasAwal && kelasAwal !== 'semua' && kelasUnik.includes(kelasAwal)) ? kelasAwal : 'semua';
+
+  const optGroup = (label, arr) => arr.length
+    ? `<optgroup label="${esc(label)}">${arr.map(k => `<option value="${esc(k.key)}"${k.key === 'study_tour' ? ' selected' : ''}>${esc(k.nama)}</option>`).join('')}</optgroup>`
+    : '';
+  const opsiKolom = [
+    optGroup('Tagihan Lainnya', KD.lain),
+    optGroup('SPP per Bulan', KD.spp),
+    optGroup('Infaq Wajib per Bulan', KD.infaq),
+    optGroup('Laundry Wajib per Bulan', KD.laundry),
+    optGroup('Kolom Custom', custom.map(c => ({ key: c.key, nama: c.nama }))),
+  ].join('');
+
+  const dipilih = new Set();
+  list.forEach(s => {
+    const okKelas = kelasInit === 'semua' || (s.kelas || '-') === kelasInit;
+    const okStatus = (s.status || 'aktif') === 'aktif';
+    if (okKelas && okStatus) dipilih.add(String(s.id));
+  });
+
+  openModal('📋 Isi Tagihan Massal / Kumulatif', `
+    <p class="hint" style="margin-top:0">Isi satu kolom tagihan (mis. <strong>Study Tour</strong>, Akhirusanah, Bimbel, SPP, atau kolom custom) sekaligus ke banyak santri. Pilih santri lewat filter kelas/status atau centang manual di tabel.</p>
+    <div class="form-grid">
+      <div class="field"><label>Kolom Tagihan *</label>
+        <select id="tm-kolom">${opsiKolom}</select></div>
+      <div class="field"><label>Nominal (Rp) *</label>
+        <input type="number" id="tm-nom" min="0" step="1000" placeholder="mis. 250000"></div>
+      <div class="field"><label>Mode Pengisian</label>
+        <select id="tm-mode">
+          <option value="ganti">Ganti / isi nilai</option>
+          <option value="tambah">Tambahkan ke nilai lama</option>
+        </select></div>
+      <div class="field"><label>Filter Kelas</label>
+        <select id="tm-kelas">
+          <option value="semua"${kelasInit === 'semua' ? ' selected' : ''}>Semua Kelas</option>
+          ${kelasUnik.map(k => `<option value="${esc(k)}"${kelasInit === k ? ' selected' : ''}>${esc(k)}</option>`).join('')}
+        </select></div>
+      <div class="field"><label>Filter Status</label>
+        <select id="tm-status">
+          <option value="aktif" selected>Aktif</option>
+          <option value="semua">Semua Status</option>
+          <option value="cuti">Cuti</option>
+          <option value="lulus">Lulus</option>
+        </select></div>
+      <div class="field"><label>Cari Nama / NIS</label>
+        <input id="tm-q" placeholder="ketik nama atau NIS…"></div>
+    </div>
+    <div class="flex between" style="margin-top:12px;gap:8px;flex-wrap:wrap">
+      <span class="hint" id="tm-info" style="margin:0">0 santri dipilih</span>
+      <div class="flex" style="gap:6px;flex-wrap:wrap">
+        <button type="button" class="btn btn-sm" id="tm-pilih-all">Centang Semua Tampil</button>
+        <button type="button" class="btn btn-sm" id="tm-lepas-all">Lepas Semua</button>
+      </div>
+    </div>
+    <div class="table-wrap mt" style="max-height:300px;overflow:auto;margin-top:8px">
+      <table>
+        <thead><tr>
+          <th style="width:36px"><input type="checkbox" id="tm-cek-semua" title="Tandai semua santri tampil"></th>
+          <th>Nama Santri</th>
+          <th>Kelas</th>
+          <th class="num">Saat Ini</th>
+          <th class="num">Menjadi</th>
+        </tr></thead>
+        <tbody id="tm-tbody"></tbody>
+      </table>
+    </div>`,
+    `<button class="btn" onclick="closeModal()">Batal</button><button class="btn btn-primary" id="tm-simpan">✔ Simpan Tagihan Massal</button>`, 820);
+
+  const ambilTampil = () => {
+    const kls = $('#tm-kelas').value;
+    const sts = $('#tm-status').value;
+    const q = ($('#tm-q').value || '').trim().toLowerCase();
+    return list.filter(s => {
+      if (kls !== 'semua' && (s.kelas || '-') !== kls) return false;
+      if (sts !== 'semua' && (s.status || 'aktif') !== sts) return false;
+      if (q && !String(s.nama || '').toLowerCase().includes(q) && !String(s.nis || '').toLowerCase().includes(q)) return false;
+      return true;
+    });
+  };
+  const nilaiBaru = (lama, nom, mode) => {
+    if (nom === null || isNaN(nom) || nom < 0) return lama;
+    return mode === 'tambah' ? (lama + nom) : nom;
+  };
+  const renderInfo = (tampil) => {
+    const kol = $('#tm-kolom').value;
+    const mode = $('#tm-mode').value;
+    const rawNom = $('#tm-nom').value;
+    const nom = rawNom === '' ? null : Number(rawNom);
+    let jml = 0, totalBaru = 0;
+    const byId = new Map(list.map(s => [String(s.id), s]));
+    dipilih.forEach(id => {
+      const s = byId.get(id); if (!s) return;
+      jml++;
+      const lama = nilaiSantri(s, kol);
+      totalBaru += nilaiBaru(lama, nom, mode);
+    });
+    const info = $('#tm-info');
+    if (info) info.innerHTML = `<strong>${jml}</strong> santri dipilih`
+      + (nom !== null && !isNaN(nom) && nom >= 0 ? ` • Total kolom menjadi <strong>${fmt(totalBaru)}</strong>` : '');
+    const btn = $('#tm-simpan');
+    if (btn) btn.textContent = jml ? `✔ Simpan untuk ${jml} Santri` : '✔ Simpan Tagihan Massal';
+    const cekSemua = $('#tm-cek-semua');
+    if (cekSemua) {
+      const cnt = tampil.filter(s => dipilih.has(String(s.id))).length;
+      cekSemua.checked = tampil.length > 0 && cnt === tampil.length;
+      cekSemua.indeterminate = cnt > 0 && cnt < tampil.length;
+    }
+  };
+  const renderTabel = () => {
+    const kol = $('#tm-kolom').value;
+    const mode = $('#tm-mode').value;
+    const rawNom = $('#tm-nom').value;
+    const nom = rawNom === '' ? null : Number(rawNom);
+    const tampil = ambilTampil();
+    const tbody = $('#tm-tbody');
+    if (!tbody) return;
+    tbody.innerHTML = tampil.length ? tampil.map(s => {
+      const id = String(s.id);
+      const checked = dipilih.has(id);
+      const lama = nilaiSantri(s, kol);
+      const adaNom = nom !== null && !isNaN(nom) && nom >= 0;
+      const baru = checked && adaNom ? nilaiBaru(lama, nom, mode) : lama;
+      const berubah = checked && adaNom && baru !== lama;
+      return `<tr>
+        <td><input type="checkbox" class="tm-cek" data-id="${esc(id)}"${checked ? ' checked' : ''}></td>
+        <td><strong>${esc(s.nama)}</strong>${s.status && s.status !== 'aktif' ? ` <span class="badge cuti">${esc(s.status)}</span>` : ''}</td>
+        <td>${esc(s.kelas || '-')}</td>
+        <td class="num muted">${lama ? fmtNum(lama) : '·'}</td>
+        <td class="num ${berubah ? 'pos' : 'muted'}">${berubah ? '<strong>' + fmtNum(baru) + '</strong>' : (lama ? fmtNum(lama) : '·')}</td>
+      </tr>`;
+    }).join('') : '<tr><td colspan="5" class="muted" style="text-align:center;padding:16px">Tidak ada santri yang sesuai filter.</td></tr>';
+    $$('.tm-cek', tbody).forEach(cb => {
+      cb.onchange = () => {
+        if (cb.checked) dipilih.add(cb.dataset.id);
+        else dipilih.delete(cb.dataset.id);
+        renderTabel();
+      };
+    });
+    renderInfo(tampil);
+  };
+
+  ['tm-kolom', 'tm-mode', 'tm-kelas', 'tm-status'].forEach(id => {
+    const el = $('#' + id);
+    if (el) el.onchange = renderTabel;
+  });
+  $('#tm-nom').oninput = renderTabel;
+  $('#tm-q').oninput = renderTabel;
+  $('#tm-cek-semua').onchange = (e) => {
+    const tampil = ambilTampil();
+    tampil.forEach(s => {
+      if (e.target.checked) dipilih.add(String(s.id));
+      else dipilih.delete(String(s.id));
+    });
+    renderTabel();
+  };
+  $('#tm-pilih-all').onclick = () => {
+    ambilTampil().forEach(s => dipilih.add(String(s.id)));
+    renderTabel();
+  };
+  $('#tm-lepas-all').onclick = () => {
+    dipilih.clear();
+    renderTabel();
+  };
+
+  $('#tm-simpan').onclick = async () => {
+    const kolEl = $('#tm-kolom');
+    const kolom = kolEl.value;
+    const namaKolom = (kolEl.options[kolEl.selectedIndex] || {}).text || kolom;
+    const mode = $('#tm-mode').value;
+    const rawNom = $('#tm-nom').value;
+    const nominal = rawNom === '' ? NaN : Number(rawNom);
+    const ids = [...dipilih];
+    if (!kolom) return toast('Pilih kolom tagihan terlebih dahulu', 'error');
+    if (isNaN(nominal) || nominal < 0) return toast('Nominal wajib diisi (minimal 0)', 'error');
+    if (mode === 'tambah' && nominal <= 0) return toast('Nominal tambahan harus lebih dari 0', 'error');
+    if (!ids.length) return toast('Pilih minimal satu santri', 'error');
+
+    const ketMode = mode === 'tambah' ? 'ditambahkan ke nilai lama' : 'mengganti nilai saat ini';
+    if (!confirm(`Simpan tagihan "${namaKolom}" sebesar ${fmt(nominal)} (${ketMode}) untuk ${ids.length} santri?`)) return;
+
+    const btn = $('#tm-simpan');
+    btn.disabled = true;
+    btn.textContent = '⏳ Menyimpan…';
+    try {
+      const r = await API.post('/api/santri?act=tagihan-massal', { kolom, mode, nominal, ids });
+      toast(r.pesan);
+      closeModal();
+      pageSantri();
+    } catch (e) {
+      btn.disabled = false;
+      renderInfo(ambilTampil());
+      toast(e.message, 'error');
+    }
+  };
+
+  renderTabel();
 }
 
 /* ---------- Import Excel ---------- */
