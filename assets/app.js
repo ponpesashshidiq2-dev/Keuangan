@@ -10521,13 +10521,21 @@ async function kwitansiCanvas(x, set, _W, _imgs, _k) {
   /* ---------- geometri (gaya klasik monokrom — sama dengan pratinjau HTML) ---------- */
   const INK = '#111', INK2 = '#333', PAPER = '#ffffff';
   const S = 2;
-  /* Lebar kanvas diturunkan dari ukuran font cetak: badan teks 13,5 px harus tercetak
-     10 pt pada lebar isi A4 POTRET 186 mm (margin @page 12 mm) → 13,5 × 186 / (10 × 0,352778)
-     ≈ 712 px — kwitansi berorientasi tegak. Karena tinggi isi ikut membesar saat kanvas
-     sempit, tinggi cetak dijaga ≤ 273 mm (tinggi isi A4 potret) — kalau meluber, lebar
-     dinaikkan sehingga font menyusut sedikit di bawah 10 pt (tak pernah sebaliknya). */
-  const MM_PT = 0.352778, LEBAR_CETAK = 186, TINGGI_CETAK = 273;
+  /* Lebar AWAL kanvas diturunkan dari ukuran font cetak: badan teks 13,5 px harus
+     tercetak 10 pt pada lebar isi A4 POTRET 194 mm (margin @page 8 mm) →
+     13,5 × 194 / (10 × 0,352778) ≈ 758 px. Kanvas lalu DILEBARKAN sampai rasio
+     tinggi/lebar menyamai slot laporan Kwitansi Kas Masuk (3 kwitansi/halaman) —
+     lihat blok koreksi proporsi di bawah — sehingga kwitansi tercetak MELEBAR ke
+     samping (strip ±194 × 98 mm) di atas kertas yang tetap A4 potret. */
+  const MM_PT = 0.352778, LEBAR_CETAK = 194, TINGGI_CETAK = 281;
   const FON_BADAN = 13.5, PT_CETAK = 10;
+  /* Rasio 1 slot pada laporan Kwitansi Kas Masuk: .kw3-hal 205 × 319 mm dengan
+     jarak antar kwitansi 4 mm × 2 → tiap slot 205 × 103,67 mm (tinggi/lebar 0,506).
+     Cetak tunggal meniru ukuran itu supaya sama persis dgn tampilan laporan. */
+  const ASPEK_CETAK = 103.67 / 205;
+  /* Batas lebar: font badan tak pernah di bawah ±5,7 pt — kwitansi sangat panjang
+     (banyak rincian/kekurangan) boleh lebih tinggi daripada rasio slot, asal terbaca */
+  const W_MAKS = 1300;
   const W = _W !== undefined ? _W
     : Math.round(FON_BADAN * LEBAR_CETAK / (PT_CETAK * MM_PT));
   const PAD = 10, INL = 52;                     // tepi isi & jarak kiri (ruang ornamen)
@@ -10805,11 +10813,13 @@ async function kwitansiCanvas(x, set, _W, _imgs, _k) {
     g.restore();
   }
 
-  /* kutipan (rata kiri) — terima kasih saja, ayat sudah tidak dicetak */
+  /* kutipan (ditengahkan pada ruang kiri) — pada kanvas LEBAR rata kiri terlihat
+     menggantung jauh dari tanda tangan; sama dgn .kw2-quote { text-align:center } */
+  const qCx = (L + quoteR) / 2;
   let qy = footTop;
-  txt('جزاك الله خيرًا', L, qy + 30, { font: ARABIC, size: 30, color: INK });
+  txt('جزاك الله خيرًا', qCx, qy + 30, { font: ARABIC, size: 30, align: 'center', color: INK });
   qy += 37;
-  txt('Jazakallahu Khairan', L, qy + 11, { size: 11, color: INK2 });
+  txt('Jazakallahu Khairan', qCx, qy + 11, { size: 11, align: 'center', color: INK2 });
   qy += 15;
 
   const footH = Math.max(qy - footTop, nameAkhir + 4 - footTop);
@@ -10882,18 +10892,27 @@ async function kwitansiCanvas(x, set, _W, _imgs, _k) {
     og.restore();
   }
   og.drawImage(cv, 0, 0, W * S, Htot * S, 0, 0, W, Htot);
-  /* jaga tinggi cetak muat satu halaman A4 potret (tinggi isi 273 mm). Kalau meluber,
-     gambar ulang dengan lebar lebih besar sehingga font menyusut sedikit di bawah 10 pt —
-     maksimal 3 langkah supaya tak berputar. Lebar yang dipaksa lewat _W (uji)
-     tidak dikoreksi. */
-  if ((_W === undefined || _k > 0) && (_k || 0) < 3) {
-    const tinggiCetak = Htot / W * LEBAR_CETAK;
-    if (tinggiCetak > TINGGI_CETAK) {
-      const Wbaru = Math.max(W + 8, Math.ceil(Htot * LEBAR_CETAK / TINGGI_CETAK));
-      if (Wbaru <= 2600) {
-        return kwitansiCanvas(x, set, Wbaru,
-          [imLogo, imTtd, imCap, imBukti, imOrn, imWm], (_k || 0) + 1);
-      }
+  /* ---------- koreksi proporsi: LEBARkan kanvas agar kwitansi melebar ke samping ----------
+     Target rasio = slot 1 kwitansi pada laporan Kwitansi Kas Masuk (ASPEK_CETAK).
+     Tinggi isi hampir tak bergantung pada lebar (tinggi baris tetap), jadi menaikkan W
+     menurunkan rasio H/W — gambar ulang sampai rasio menyentuh target (maks 4 langkah,
+     HANYA melebar supaya tak pernah berputar). Dua jaga tetap berlaku: lebar maksimal
+     W_MAKS (font badan ≥ ±5,7 pt) dan tinggi cetak ≤ TINGGI_CETAK (muat satu halaman
+     A4 potret). Lebar yang dipaksa lewat _W (uji) tidak dikoreksi pada langkah pertama. */
+  if ((_W === undefined || _k > 0) && (_k || 0) < 4) {
+    const rasio = Htot / W;
+    let Wbaru = 0;
+    /* 1) lebarkan sampai rasio menyamai slot laporan — tapi tak pernah melewati
+          W_MAKS supaya font badan tetap ≥ ±5,7 pt */
+    if (rasio > ASPEK_CETAK * 1.02) Wbaru = Math.min(Math.round(Htot / ASPEK_CETAK), W_MAKS);
+    /* 2) pengungkit terakhir: tinggi cetak wajib muat satu halaman A4 potret —
+          boleh melewati W_MAKS (font mengecil) tapi tak pernah lebih dari 2600 px */
+    const wFit = Math.ceil(Htot * LEBAR_CETAK / TINGGI_CETAK);
+    if (wFit > Wbaru) Wbaru = wFit;
+    Wbaru = Math.min(Wbaru, 2600);
+    if (Wbaru > W + 8) {
+      return kwitansiCanvas(x, set, Wbaru,
+        [imLogo, imTtd, imCap, imBukti, imOrn, imWm], (_k || 0) + 1);
     }
   }
   return out;
@@ -10918,7 +10937,9 @@ function cetakDokumenGambar(src, alt, a4, f4) {
     if (a4) {
       pg = document.createElement('style');
       pg.id = 'kw-page-a4';
-      pg.textContent = '@page { size: A4 portrait; margin: 12mm; }';
+      /* margin 8 mm → lebar isi 194 mm: kwitansi BKM tercetak selebar mungkin
+         (melebar ke samping) tapi tetap A4 potret & aman di hampir semua printer */
+      pg.textContent = '@page { size: A4 portrait; margin: 8mm; }';
       document.head.appendChild(pg);
     } else if (f4) {
       /* slip gaji: F4 potrait + gambar dibatasi 200x320 mm → 1 slip = 1 halaman */

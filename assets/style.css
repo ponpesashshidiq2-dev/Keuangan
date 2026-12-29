@@ -1512,12 +1512,13 @@ tbody tr:hover td.rc-belum { background: #fee2e2; }
     display: block !important; position: static; padding: 0; margin: 0;
     text-align: center;
   }
-  /* Kwitansi dicetak LEBAR PENUH (100% area cetak — A4 potret 186 mm, @page
-     portrait disuntik cetakDokumenGambar); tingginya ikut rasio gambar. Kanvas BKM
-     digambar pada lebar ±712 px supaya badan teks 13,5 px tercetak 10 pt; tinggi
-     dijaga ≤ 273 mm (tinggi isi A4 potret) oleh koreksi di kwitansiCanvas, sehingga
-     hasilnya selalu muat satu halaman. max-width menjaga rasio tetap utuh bila kertas
-     lebih sempit dari lebar hasil hitungan. */
+  /* Kwitansi dicetak LEBAR PENUH (100% area cetak — A4 potret 194 mm, @page margin
+     8 mm disuntik cetakDokumenGambar); tingginya ikut rasio gambar. Kanvas BKM digambar
+     LEBAR mengikuti rasio slot laporan Kwitansi Kas Masuk (3 kwitansi/halaman) sehingga
+     kwitansi MELEBAR ke samping (±194 × 98 mm) walau kertasnya tetap A4 potret —
+     lebar & tinggi diatur koreksi proporsi di kwitansiCanvas (maks 4 langkah, font
+     badan tak pernah di bawah ±5,7 pt, tinggi ≤ tinggi isi A4 potret). max-width
+     menjaga rasio tetap utuh bila kertas lebih sempit dari lebar hasil hitungan. */
   body.print-kwitansi-img #kw-print-img img {
     display: block; width: 100%; height: auto;
     max-width: 100%; margin: 0 auto;
