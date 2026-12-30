@@ -9806,17 +9806,93 @@ const KW3_LAYOUT = `
 html, body { margin:0; padding:0; background:#fff; }
 .kw3-hal { display:flex; flex-direction:column; height:319mm; width:205mm; margin:0 auto; page-break-after: always; break-after: page;
   page-break-inside: avoid; break-inside: avoid;
-  /* jarak 1 baris kosong (~4 mm = tinggi 1 baris teks 10,5px × 1,45) antar kwitansi */
-  gap: 4mm; }
+  /* jarak antar kwitansi: 2 mm (dari 4 mm) — tiap mm yang dibebaskan jadi ruang skala
+     teks, 2 mm × 2 celah = 4 mm ≈ 1,3% tinggi slot untuk seluruh halaman */
+  gap: 2mm; }
 .kw3-hal:last-child { page-break-after: auto; break-after: auto; }
 .kw3-slot { flex:1 1 0; min-height:0; overflow:hidden; position:relative; }
 .kw3-slot .kw-receipt, .kw3-slot .kw-doc { transform-origin: top left; border-radius:0; margin:0; }
 `;
 
+/* Padatkan isi kwitansi HANYA di dalam slot 3/halaman.
+   Kenapa perlu: skala cetak = tinggi slot ÷ tinggi dokumen (lihat fitScan). Slot cuma
+   ±105 mm sedangkan kwitansi alami 232,8 mm, jadi fitKwitansi3 wajib menyusut 0,45x dan
+   teks 13,5 px jatuh ke 4,7 pt. Untuk teks ≥7 pt tinggi dokumen harus turun ke ±155 mm.
+   ATURAN MAIN: hanya tinggi TETAP (padding / margin / min-height / ruang ornamen) yang
+   dipangkas. Ukuran font TIDAK diutak-atik — mengecilkan font menambah tinggi blok itu
+   lalu skala turun untuk SEMUA teks, jadi hasil bersih ukuran cetak justru memburuk
+   (terbukti saat pengukuran: 12,5 px ternyata lebih kecil cetaknya daripada 13,5 px).
+   Dua elemen dihilangkan di slot 3/halaman:
+   - ornamen sudut: hanya bintik di skala 0,5x, tapi menuntut 52 px ruang aman bawah +
+     54 px ruang aman samping tiap kwitansi → 3 kwitansi = 42 mm (hampir satu slot);
+   - .kw2-footbar: 100% duplikat kop (logo, nama pesantren & nomor bukti sudah ada di
+     kepala). Bingkai klasik (border ganda) tetap dipertahankan. */
+const KW3_PADAT = `
+.kw3-slot .kw2-orn, .kw3-slot .kw2-footbar { display: none; }
+.kw3-slot .kw-bkm.kw-klasik { padding: 2px; }
+.kw3-slot .kw-bkm .kw2-side-body { padding: 6px 12px 10px; }
+
+/* --- kepala --- */
+.kw3-slot .kw2-head, .kw3-slot .kw-bkm .kw2-head, .kw3-slot .kw-bkk .kw2-head { padding: 5px 16px; gap: 10px; }
+.kw3-slot .kw2-logo, .kw3-slot .kw-bkm .kw2-logo { width: 42px; height: 42px; }
+.kw3-slot .kw-bkm .kw2-no { padding: 4px 10px; }
+.kw3-slot .kw-bkk .kw2-head-side { padding: 6px; }
+
+/* --- judul --- */
+.kw3-slot .kw2-judul, .kw3-slot .kw-bkm .kw2-judul { padding: 5px 16px 0; gap: 12px; }
+.kw3-slot .kw2-judul-sub { margin-top: 1px; }
+
+/* --- section + tabel --- */
+.kw3-slot .kw2-sec, .kw3-slot .kw-bkm .kw2-sec { padding: 3px 16px 2px; }
+.kw3-slot .kw2-sec::after { margin-top: 4px; }
+.kw3-slot .kw2-info, .kw3-slot .kw-bkm .kw2-info,
+.kw3-slot .kw2-info.bkk { width: calc(100% - 32px); margin: 2px 16px 0; padding: 2px 0; }
+.kw3-slot .kw-bkm .kw2-info { margin-top: 2px; }
+.kw3-slot .kw2-info.bkk { margin-top: 6px; }
+.kw3-slot .kw2-info td, .kw3-slot .kw-bkm .kw2-info td { padding: 1px 4px; }
+.kw3-slot .kw2-info .k { width: 68px; }
+.kw3-slot .kw2-rinci, .kw3-slot .kw-bkm .kw2-rinci { width: calc(100% - 32px); margin: 5px 16px 0; }
+.kw3-slot .kw2-rinci td, .kw3-slot .kw-bkm .kw2-rinci td { padding: 2px 4px; }
+.kw3-slot .kw-bkm .kw2-rinci .lw .ld, .kw3-slot .kw-bkm .kw2-info .lw .ld { margin-bottom: 2px; }
+.kw3-slot .kw2-rinci tr.kw2-jumlah td { padding: 5px 6px; }
+.kw3-slot .kw2-terbilang, .kw3-slot .kw-bkm .kw2-terbilang { width: calc(100% - 32px); margin: 3px 16px 0; }
+.kw3-slot .kw2-tbl { width: calc(100% - 32px); margin: 6px 16px 0; }
+.kw3-slot .kw2-tbl th, .kw3-slot .kw2-tbl tfoot td { padding: 5px 8px; }
+.kw3-slot .kw2-tbl td { padding: 4px 8px; }
+
+/* --- band --- */
+.kw3-slot .kw2-band { padding: 5px 12px; margin-top: 5px; }
+.kw3-slot .kw2-band2 { padding: 4px 12px; }
+.kw3-slot .kw2-bandrow { padding: 5px 16px; }
+.kw3-slot .kw2-bandrow.sub { padding: 4px 16px; }
+
+/* --- area tanda tangan: tanggal & jabatan dipindah SEJAJAR di sisi kiri kolom tanda
+   tangan (semula bertumpuk vertikal di atas garis) → ±35 px ≈ 9 mm per kwitansi tanpa
+   mengurangi satu pun isi. BKK hanya punya .kw2-jab sehingga otomatis menempel baris 1. --- */
+.kw3-slot .kw2-foot { margin: 6px 16px 0; }
+.kw3-slot .kw-bkm .kw2-foot { margin: 6px 16px 0; padding-bottom: 0; }
+.kw3-slot .kw2-foot.bkk { margin-top: 6px; }
+.kw3-slot .kw2-sign { display: grid; grid-template-columns: auto auto; column-gap: 10px;
+  align-items: start; justify-content: end; }
+.kw3-slot .kw2-tgl, .kw3-slot .kw2-jab { grid-column: 1; }
+.kw3-slot .kw2-jab { margin-top: 2px; }
+.kw3-slot .kw2-ttdrow { grid-column: 2; grid-row: 1 / span 2; margin-top: 0; }
+.kw3-slot .kw2-ttdline, .kw3-slot .kw2-foot.bkk .kw2-ttdline,
+.kw3-slot .kw2-sign.kw-sign-penerima .kw2-ttdline { min-height: 42px; margin-top: 0; padding-bottom: 2px; }
+.kw3-slot .kw2-ttd, .kw3-slot .kw2-sign.kw-sign-penerima .kw2-ttd { max-height: 42px; max-width: 150px; }
+.kw3-slot .kw2-ttdcol { min-width: 150px; }
+.kw3-slot .kw2-foot.bkk .kw2-ttdcol { min-width: 140px; }
+.kw3-slot .kw2-ttdcol strong { margin-top: 3px; }
+.kw3-slot .kw2-cap, .kw3-slot .kw-bkm .kw2-cap,
+.kw3-slot .kw2-foot.bkk .kw2-cap { width: auto; max-width: 104px; max-height: 62px; }
+.kw3-slot .kw-bkm .kw2-cap { bottom: 6px; }
+`;
+
 /** CSS cetak 3 kwitansi per halaman — F4 potrait margin 0,5 cm, warna tetap; 1 lembar = tepat 3 kwitansi */
 const KW3_CSS = `
 @page { size: 215mm 330mm; margin: 0.5cm; }
-${KW3_LAYOUT}`;
+${KW3_LAYOUT}
+${KW3_PADAT}`;
 
 /** Cari lebar tata letak W terbaik agar tinggi visual h(W)·(sw/W) mendekati tinggi slot sh.
     Tinggi content berpangkat langkah (reflow baris) sehingga titik-tetap bisa berayun tanpa
@@ -9833,7 +9909,21 @@ function fitScan(el, sw, sh) {
     el.style.width = wr + 'px';
     const h = el.offsetHeight;
     if (!h) return;
-    const err = h * sw / wr - sh;
+    /* Tolak (dengan penalti besar) lebar tata letak yang membuat ISI MELUBER keluar kotak.
+       Pada halaman berisi kurang dari 3 kwitansi slot jadi jauh lebih tinggi, lalu fitScan
+       mencari tata letak sempit agar tinggi visual pas — tapi tabel punya min-width (kolom
+       nowrap) yang tak bisa menyusut, sehingga skala besar ikut memperbesar melubernya dan
+       isi terpotong di tepi kanan (terukur: halaman terakhir BKM 270 mm & BKK 219,7 mm pada
+       kertas 215 mm; di layar terlihat kolom KET terpotong). Penting: yang meng-clip memang
+       .kw-receipt (overflow:hidden), bukan .kw-doc (overflow:visible yang tak mewariskan
+       scrollWidth anak yang sudah ter-clip) — jadi ukurlah di kotak yang benar.
+       Penalti (bukan buang) agar tetap ada cadangan bila SEMUA lebar meluber: pemenangnya
+       tetap lebar dengan galat terkecil, persis perilaku lama. */
+    const clip = (el.classList && el.classList.contains('kw-receipt'))
+      ? el : (el.querySelector && el.querySelector('.kw-receipt'));
+    const meluber = (clip && clip.scrollWidth > clip.clientWidth + 1)
+      || el.scrollWidth > el.clientWidth + 1;
+    const err = h * sw / wr - sh + (meluber ? 1e6 : 0);
     const ambil = Math.abs(err) < Math.abs(best.err)
       || (Math.abs(Math.abs(err) - Math.abs(best.err)) < 0.01 && err < 0 && best.err > 0);
     if (ambil) best = { w: wr, err };
