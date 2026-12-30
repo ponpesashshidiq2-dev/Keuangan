@@ -226,6 +226,8 @@ Panel **hosting** membaca `data/wa.json` **di server hosting** — QR dari bot y
 
 Buka **Laporan Keuangan** → atur periode → klik **🖨️ Cetak / PDF** → pilih "Save as PDF" pada dialog cetak browser. Kop pesantren otomatis dicetak di atas laporan.
 
+**Cetak Kwitansi (opsi 3/halaman, BKM & BKK)** memakai **kertas F4 potret 215×330 mm, margin Minimum** — 3 kwitansi mengisi satu halaman penuh (kotak isi ±205 × 320 mm). Skala dicari otomatis: tinggi dokumen dibagi tinggi slot, jadi kwitansi dengan rincian banyak diperkecil agar muat tanpa kolom terpotong. Agar teks ikut besar, pada mode ini saja **ornamen sudut dan strip footer bawah disembunyikan** (strip = duplikat kop: logo, nama pesantren & nomor bukti sudah ada di kepala) dan blok tanda tangan disusun rapat (tanggal + jabatan sejajar garis tanda tangan) — tampilan layar & cetak 1 kwitansi tidak berubah. Ukuran teks terukur: BKM ±7 pt, BKK ±9,6 pt pada kertas F4. Bila jumlah kwitansi pada halaman terakhir kurang dari 3, slot menjadi lebih tinggi dan layout ikut dilebarkan otomatis (dengan penalti bila ada kolom yang tidak muat), sehingga halaman terakhir tetap terisi lebar penuh tanpa elemen terpotong.
+
 ## ❓ Masalah Umum
 
 | Gejala | Solusi |
