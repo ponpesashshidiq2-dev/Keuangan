@@ -1517,6 +1517,15 @@ async function pageJurnal() {
   const masuk = f.arah === 'masuk';
   const hanyaEntry = f.entryOnly;   /* menu Entry Jurnal: form + stat saja, tanpa filter & riwayat */
   buktiReset();   // state foto transfer / nota / tanda tangan form baru
+  /* Layar "Memuat data…" seketika saat PINDAH layar (menu → Entry Jurnal / Jurnal Kas,
+     riwayat → mode edit) supaya klik menu tidak terasa tanpa reaksi selama menunggu
+     Promise.all (bisa 160–520 ms: stat + next + laporan + 4 referensi) — pola sama dgn
+     pageKaskusKeluar. Refresh DALAM layar yang sama (ganti filter, sukses Entry, batal
+     edit, ganti arah tab) tidak menampilkan layari: layar lama tetap tampil sampai data
+     baru siap, jadi form tidak kedip. #j-entry = mode Entry Jurnal, #j-q = mode riwayat. */
+  cariSebelum('j-q');   /* simpan teks pencarian dulu — #content mau dikosongkan */
+  const layarIniJurnal = hanyaEntry ? !!$('#j-entry') : !!$('#j-q');
+  if (!layarIniJurnal) $('#content').innerHTML = `<div class="empty"><div class="empty-ico">⏳</div><p>Memuat data…</p></div>`;
   const qs = new URLSearchParams();
   if (f.dari) qs.set('dari', f.dari);
   if (f.sampai) qs.set('sampai', f.sampai);
