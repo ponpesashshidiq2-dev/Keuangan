@@ -9939,16 +9939,20 @@ ${hal.join('\n')}
   doc.close();
   w.focus();
   if (mode3) {
-    /* skala setelah SEMUA gambar (logo/TTD/cap) termuat agar 1 lembar F4 tepat berisi 3 kwitansi */
-    let selesai = false;
-    const go = () => {
-      if (selesai) return;
-      selesai = true;
-      try { fitKwitansi3(w.document); } catch (e) {}
-      setTimeout(() => { try { w.print(); } catch (e) {} }, 200);
-    };
-    try { w.addEventListener('load', go); } catch (e) {}
-    setTimeout(go, 1500);   /* jaring pengaman bila load tak datang */
+    /* Skala 1 lembar F4 = 3 kwitansi. Ukur HANYA setelah semua gambar (logo/TTD/cap) & font
+       termuat — mengukur lebih awal membuat skala salah lalu kwitansi terpotong/meluber di slot.
+       Pola sama dengan cetakSemuaLaporan: fit ulang saat beforeprint karena gambar sering baru
+       termuat sesudah halaman dibuka (lihat catatan pasangZoomSlip). Jaring pengaman `load` lama
+       diganti tungguGambar karena load bisa datang sebelum gambar selesai. */
+    const dPop = w.document;
+    const siap = () => { try { fitKwitansi3(dPop); } catch (e) {} };
+    try { w.addEventListener('beforeprint', siap); } catch (e) {}
+    (async () => {
+      try { await tungguGambar(dPop, 8000); } catch (e) {}
+      try { if (dPop.fonts && dPop.fonts.ready) { await dPop.fonts.ready; } } catch (e) {}
+      siap();
+      setTimeout(() => { try { w.print(); } catch (e) {} }, 300);
+    })();
   } else {
     setTimeout(() => { try { w.print(); } catch (e) {} }, 500);
   }
