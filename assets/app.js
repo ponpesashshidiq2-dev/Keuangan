@@ -4913,8 +4913,24 @@ function selAkunPemasukan(sel) {
     + list.map(a => `<option value="${esc(a)}" ${a === v ? 'selected' : ''}>${esc(a)}</option>`).join('');
 }
 
-/** Kelompok guru — dipakai utk pemisah baris pada PDF rincian gaji */
-const KELOMPOK = ['SMP dan SMA', 'Kepondokan', 'Karyawan', 'Pengabdian'];
+/** Kelompok guru — urutan resmi tampilan, cetak & sheet Excel */
+const KELOMPOK = ['Kepondokan', 'SMP dan SMA', 'Karyawan', 'Pengabdian'];
+function urutKelompokIdx(k) {
+  const s = String(k || '').trim().toLowerCase();
+  if (!s) return KELOMPOK.length + 1;          /* Tanpa Kelompok paling akhir */
+  const i = KELOMPOK.findIndex(x => x.toLowerCase() === s);
+  return i >= 0 ? i : KELOMPOK.length;         /* kelompok kustom setelah bawaan */
+}
+function urutGuruKelompok(list) {
+  return (list || []).slice().sort((a, b) => {
+    const ka = String((a && a.kelompok) || '').trim();
+    const kb = String((b && b.kelompok) || '').trim();
+    const ia = urutKelompokIdx(ka), ib = urutKelompokIdx(kb);
+    if (ia !== ib) return ia - ib;
+    if (ka.toLowerCase() !== kb.toLowerCase()) return ka.localeCompare(kb, 'id');
+    return String((a && a.nama) || '').localeCompare(String((b && b.nama) || ''), 'id');
+  });
+}
 function selKelompok(sel) {
   const v = String(sel || '');
   const extra = (v && !KELOMPOK.includes(v)) ? [`<option value="${esc(v)}" selected>${esc(v)}</option>`] : [];
@@ -7151,8 +7167,120 @@ async function insInitTab(f) {
   if (grid) { grid.fokus(); }
 }
 
+/** Export Excel (.xlsx) Data Guru & Karyawan — setiap kelompok 1 sheet
+ *  (urutan resmi: Kepondokan, SMP dan SMA, Karyawan, Pengabdian, kustom, Tanpa Kelompok) */
+function namaSheetExcel(nama, terpakai) {
+  let s = String(nama || 'Tanpa Kelompok').replace(/[\\/?*[\]:]/g, ' ').trim();
+  if (!s) s = 'Tanpa Kelompok';
+  s = s.slice(0, 31);
+  let unik = s, n = 2;
+  while (terpakai.has(unik.toLowerCase())) {
+    const suf = ' (' + n++ + ')';
+    unik = s.slice(0, 31 - suf.length) + suf;
+  }
+  terpakai.add(unik.toLowerCase());
+  return unik;
+}
+function exportGuruExcel(barisSemua, catatan) {
+  if (typeof XLSX === 'undefined') {
+    return toast('Library Excel belum termuat (butuh internet). Muat ulang halaman lalu coba lagi.', 'error');
+  }
+  const bersihkan = (barisSemua || []).filter(b =>
+    b && (String(b.nama || '').trim() || Object.keys(b.c || {}).length)
+  );
+  const grup = new Map();
+  const labelKan = new Map();
+  KELOMPOK.forEach(k => { grup.set(k, []); labelKan.set(k.toLowerCase(), k); });
+  bersihkan.forEach(b => {
+    const raw = String((b.c && b.c.kelompok) || '').trim();
+    const key = !raw ? '' : (labelKan.get(raw.toLowerCase()) || raw);
+    if (!grup.has(key)) grup.set(key, []);
+    grup.get(key).push(b);
+  });
+  const urutan = KELOMPOK.slice();
+  Array.from(grup.keys())
+    .filter(k => k && !KELOMPOK.includes(k))
+    .sort((a, b) => a.localeCompare(b, 'id'))
+    .forEach(k => urutan.push(k));
+  if (grup.has('') && grup.get('').length) urutan.push('');
+
+  const KOL_TOTAL = new Set([...INS_SUM_RAW, ...INS_SUM_CALC, 'potn', 'pot2n', 'pot3n', 'tseb', 'tses']);
+  const maxR = GRU_HEAD.reduce((m, h) => Math.max(m, h.r1), -1) + 1;
+  const nC = GRU_LEAVES.length;
+  const rowHead0 = 3;
+  const wb = XLSX.utils.book_new();
+  const terpakai = new Set();
+
+  urutan.forEach(key => {
+    const label = key === '' ? 'Tanpa Kelompok' : key;
+    const rows = (grup.get(key) || []).slice().sort((a, b) =>
+      String(a.nama || '').localeCompare(String(b.nama || ''), 'id')
+    );
+    const aoa = [];
+    const rTitle = new Array(nC).fill(''); rTitle[0] = 'DATA GURU & KARYAWAN — ' + label.toUpperCase();
+    const rInfo = new Array(nC).fill(''); rInfo[0] = rows.length + ' orang · Diunduh ' + tglLabel(today());
+    aoa.push(rTitle, rInfo, new Array(nC).fill(''));
+    for (let r = 0; r < maxR; r++) aoa.push(new Array(nC).fill(''));
+    GRU_HEAD.forEach(h => {
+      aoa[rowHead0 + h.r0][h.c0] = h.lines.join(' ');
+    });
+
+    const merges = GRU_HEAD
+      .filter(h => h.c1 > h.c0 || h.r1 > h.r0)
+      .map(h => ({ s: { r: rowHead0 + h.r0, c: h.c0 }, e: { r: rowHead0 + h.r1, c: h.c1 } }));
+
+    const sum = {};
+    rows.forEach((b, i) => {
+      const row = new Array(nC).fill('');
+      GRU_LEAVES.forEach((l, cIdx) => {
+        if (l.t === 'no') { row[cIdx] = i + 1; return; }
+        if (l.t === 'text') {
+          const v = l.id === 'nama' ? (b.nama || '') : ((b.c && b.c[l.id]) || '');
+          row[cIdx] = (v !== undefined && v !== null) ? String(v) : '';
+          return;
+        }
+        const n = l.t === 'num' ? insNum(b, l.id) : Math.round(insHitung(b, l.id));
+        if (n) {
+          row[cIdx] = n;
+          if (KOL_TOTAL.has(l.id)) sum[cIdx] = (sum[cIdx] || 0) + n;
+        }
+      });
+      aoa.push(row);
+    });
+
+    const rTotalIdx = aoa.length;
+    if (rows.length) {
+      const rTot = new Array(nC).fill('');
+      rTot[0] = 'TOTAL (' + rows.length + ' orang)';
+      Object.keys(sum).forEach(ci => { rTot[Number(ci)] = sum[ci]; });
+      aoa.push(rTot);
+      merges.push({ s: { r: rTotalIdx, c: 0 }, e: { r: rTotalIdx, c: 1 } });
+    }
+
+    const ws = XLSX.utils.aoa_to_sheet(aoa);
+    ws['!merges'] = merges;
+    ws['!cols'] = GRU_LEAVES.map(l => ({ wch: Math.max(6, Math.round(l.w / 6.5)) }));
+
+    const rowData0 = rowHead0 + maxR;
+    const rowDataEnd = rows.length ? rTotalIdx : rowData0 - 1;
+    for (let r = rowData0; r <= rowDataEnd; r++) {
+      GRU_LEAVES.forEach((l, cIdx) => {
+        if (l.t !== 'num' && l.t !== 'calc') return;
+        const ref = XLSX.utils.encode_cell({ r, c: cIdx });
+        const cell = ws[ref];
+        if (cell && typeof cell.v === 'number') cell.z = '#,##0';
+      });
+    }
+    XLSX.utils.book_append_sheet(wb, ws, namaSheetExcel(label, terpakai));
+  });
+
+  const namaFile = `data-guru-karyawan-${today()}.xlsx`;
+  XLSX.writeFile(wb, namaFile);
+  toast(`Excel diunduh: ${namaFile} (${urutan.length} sheet)` + (catatan ? ' — ' + catatan : ''));
+}
+
 /* ---------- tab Data Guru & Karyawan — kanvas 48 kolom editable (upsert) ---------- */
-function guruInitTab(f, tampil) {
+function guruInitTab(f, tampil, semuaGuru) {
   const host = document.getElementById('gj-guru-host');
   const statusEl = document.getElementById('gj-guru-status');
   if (!host) { return; }
@@ -7210,6 +7338,19 @@ function guruInitTab(f, tampil) {
 
   const btnImport = document.getElementById('gj-guru-import');
   if (btnImport) { btnImport.onclick = () => { if (!gajiBolehPindah()) { return; } importGuru(); }; }
+
+  const btnExcel = document.getElementById('gj-guru-excel');
+  if (btnExcel) {
+    btnExcel.onclick = () => {
+      const difilter = !!((f && f.kelompok) || (f && f.q));
+      if (!difilter && grid) {
+        exportGuruExcel(grid.data(), kotor ? 'memuat perubahan kanvas belum disimpan' : '');
+        return;
+      }
+      const sumber = (semuaGuru || []).map(g => guruKeBaris(g));
+      exportGuruExcel(sumber, kotor ? 'memakai data tersimpan (simpan perubahan kanvas dulu agar ikut)' : '');
+    };
+  }
 
   const btnTambah = document.getElementById('gj-guru-tambah');
   if (btnTambah) { btnTambah.onclick = () => { if (!gajiBolehPindah()) { return; } modalGuru(null); }; }
@@ -7622,7 +7763,7 @@ async function pageGaji() {
     </div>`;
 
   /* submenu kelompok: satu tombol per kelompok (urut daftar bawaan, lalu sisanya) — menyaring kanvas guru */
-  const semuaGuru = GJ.guru;
+  const semuaGuru = urutGuruKelompok(GJ.guru);
   const hitungKel = {};
   semuaGuru.forEach(g => { const k = String(g.kelompok || '').trim(); hitungKel[k] = (hitungKel[k] || 0) + 1; });
   const kelUrut = KELOMPOK.filter(k => hitungKel[k]);
@@ -7652,6 +7793,7 @@ async function pageGaji() {
         <span class="grow"></span>
         <span class="muted" id="gj-guru-status" style="font-size:12px">…</span>
         <button class="btn" id="gj-guru-import">📥 Import Excel</button>
+        <button class="btn" id="gj-guru-excel" title="Download Excel (.xlsx) — setiap kelompok 1 sheet (Kepondokan, SMP dan SMA, Karyawan, Pengabdian)">📊 Download Excel</button>
         <button class="btn" id="gj-guru-cetak" title="Cetak kanvas data guru — F4 landscape, margin 0,3 cm">🖨️ Cetak</button>
         <button class="btn" id="gj-guru-tambah-baris">＋ Baris</button>
         <button class="btn" id="gj-guru-hapus-baris" title="Hapus baris yang sedang dipilih">✕ Hapus Baris</button>
@@ -7731,7 +7873,7 @@ async function pageGaji() {
     };
   });
   if (f.tab === 'rekap') { insInitTab(f); }
-  if (f.tab === 'guru') { guruInitTab(f, tampil); }
+  if (f.tab === 'guru') { guruInitTab(f, tampil, semuaGuru); }
 
   const cari = () => {
     if (!gajiBolehPindah()) { return; }
