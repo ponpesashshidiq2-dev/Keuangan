@@ -317,7 +317,9 @@ function pdf_gaji_rincian(array $batch, array $peng, array $guru): string {
                 + $jml($it['gaji_pokok_sma'] ?? 0, $it['gaji_pokok_sma_vol'] ?? 0);
             $tj = $jml($it['tunjangan'] ?? 0, $it['tunjangan_vol'] ?? 0);
             $in = (float)($it['insentif'] ?? 0);
-            $pt = $jml($it['potongan'] ?? 0, $it['potongan_vol'] ?? 0);
+            $pt = $jml($it['potongan'] ?? 0, $it['potongan_vol'] ?? 0)
+                + (float)($it['potongan_2'] ?? 0)
+                + (float)($it['potongan_3'] ?? 0);
             $tt = $pk + $tj + $in - $pt;
             $noUrut++;
             $rows[] = ['t' => 'data', 'no' => $noUrut,

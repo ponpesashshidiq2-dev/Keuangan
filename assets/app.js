@@ -109,6 +109,10 @@ const tglLabel = (d) => { const [y, m, dd] = String(d).split('-'); return `${+dd
 const angkaKw = (n) => (Number(n) || 0).toLocaleString('id-ID', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 /* Jumlah 1 komponen = volume × satuan (harga per satuan) — volume kosong → satuan langsung = jumlah */
 const jmlKomp = (nom, vol) => ((Number(vol) || 0) > 0 ? Math.round((Number(vol) || 0) * (Number(nom) || 0)) : (Number(nom) || 0));
+/* Total potongan 3 pasang (Potongan 1 vol×satuan + Potongan 2 + Potongan 3) */
+const totalPotongan = (it) => jmlKomp(it && it.potongan, it && it.potongan_vol)
+  + (Number(it && it.potongan_2) || 0)
+  + (Number(it && it.potongan_3) || 0);
 /* Teks "30 × Rp 5.000" — '' bila tanpa volume (dipakai sbg tooltip tabel) */
 const volTeks = (vol, nom, rf) => {
   const v = Number(vol) || 0;
@@ -4875,6 +4879,14 @@ function modalGuru(g) {
       <td class="num"><input id="${id}-jml" readonly tabindex="-1" value="${fmt(jmlKomp(nom, vol))}" title="Jumlah otomatis = Volume × Satuan"></td>
     </tr>`;
 
+  const barisPotExtra = (label, id, jenis, nom) => `
+    <tr>
+      <td><strong>${label}</strong><input id="${id}-jenis" value="${esc(jenis || '')}" placeholder="Jenis (mis. Kasbon)" autocomplete="off" style="width:100%;margin-top:2px;font-weight:400;font-size:12.5px"></td>
+      <td class="num muted">—</td>
+      <td class="num"><input type="number" id="${id}" min="0" step="1000" value="${Number(nom) || 0}" placeholder="Rp" title="Jumlah potongan (Rp)"></td>
+      <td class="num"><input id="${id}-jml" readonly tabindex="-1" value="${fmt(Number(nom) || 0)}" title="Jumlah potongan"></td>
+    </tr>`;
+
   openModal(baru ? '➕ Tambah Guru & Karyawan' : '✏️ Ubah Data Guru — ' + g.nama, `
     <div class="form-grid">
       <div class="field full"><label>Nama Lengkap *</label><input id="gg-nama" value="${esc(g ? g.nama : '')}" placeholder="mis. Ust. Ahmad Fauzi" autocomplete="off"></div>
@@ -4888,7 +4900,9 @@ function modalGuru(g) {
             ${barisKomp('Gaji Pokok SMP', 'gg-pokok', g ? g.gaji_pokok_vol : 0, g ? g.gaji_pokok : 0)}
             ${barisKomp('Gaji Pokok SMA', 'gg-pokok-sma', g ? g.gaji_pokok_sma_vol : 0, g ? g.gaji_pokok_sma : 0)}
             ${barisKomp('Tunjangan', 'gg-tunj', g ? g.tunjangan_vol : 0, g ? g.tunjangan : 0)}
-            ${barisKomp('Potongan', 'gg-pot', g ? g.potongan_vol : 0, g ? g.potongan : 0, g ? g.potongan_jenis : '')}
+            ${barisKomp('Potongan 1', 'gg-pot', g ? g.potongan_vol : 0, g ? g.potongan : 0, g ? g.potongan_jenis : '')}
+            ${barisPotExtra('Potongan 2', 'gg-pot2', g ? g.potongan_2_jenis : '', g ? g.potongan_2 : 0)}
+            ${barisPotExtra('Potongan 3', 'gg-pot3', g ? g.potongan_3_jenis : '', g ? g.potongan_3 : 0)}
           </tbody>
         </table></div>
       </div>
@@ -4913,6 +4927,11 @@ function modalGuru(g) {
     ['gg-pokok', 'gg-pokok-sma', 'gg-tunj', 'gg-pot'].forEach(id => {
       const el = $('#' + id + '-jml');
       if (el) { el.value = fmt(jmlKomp(Number($('#' + id).value) || 0, Number($('#' + id + '-vol').value) || 0)); }
+    });
+    ['gg-pot2', 'gg-pot3'].forEach(id => {
+      const el = $('#' + id + '-jml');
+      const v = $('#' + id);
+      if (el && v) { el.value = fmt(Number(v.value) || 0); }
     });
     $$('#gg-rinci .gg-rinci-row').forEach(r => {
       $('.gg-rjml', r).value = fmt(jmlKomp(Number($('.gg-rins', r).value) || 0, Number($('.gg-rvol', r).value) || 0));
@@ -4970,6 +4989,10 @@ function modalGuru(g) {
       potongan_vol: Number($('#gg-pot-vol').value) || 0,
       potongan_sat: '',
       potongan_jenis: ($('#gg-pot-jenis') ? $('#gg-pot-jenis').value.trim() : ''),
+      potongan_2: Number($('#gg-pot2').value) || 0,
+      potongan_2_jenis: ($('#gg-pot2-jenis') ? $('#gg-pot2-jenis').value.trim() : ''),
+      potongan_3: Number($('#gg-pot3').value) || 0,
+      potongan_3_jenis: ($('#gg-pot3-jenis') ? $('#gg-pot3-jenis').value.trim() : ''),
       aktif: $('#gg-aktif').checked
     };
     try {
@@ -5026,7 +5049,7 @@ function modalBayar(opt) {
     ...jenisAktif.map(j => ({ k: String(j.id), nama: String(j.nama) })),
     ...(butuhLain ? [{ k: '__lain__', nama: namaLain }] : [])
   ];
-  const lebar = Math.min(1560, 1040 + kolomIns.length * 196);
+  const lebar = Math.min(1560, 1220 + kolomIns.length * 196);
   const gayaSel = 'width:100%;min-width:0;font-size:11px;padding:4px 5px';
   const gayaJml = gayaSel + ';background:var(--surface-3);cursor:default;font-weight:600';
   /* 1 komponen = 3 sel SEJAJAR: Vol | Satuan (Rp) | Jumlah — jumlah = Vol × Satuan (otomatis) */
@@ -5078,16 +5101,18 @@ function modalBayar(opt) {
             <th rowspan="2" class="num">NO</th><th rowspan="2">Nama</th><th rowspan="2">Jabatan</th>
             ${thGrp('Pokok SMP')}${thGrp('Pokok SMA')}${thGrp('Tunjangan')}
             ${kolomIns.map(c => thGrp(c.nama)).join('')}
-            ${thGrp('Potongan')}
+            ${thGrp('Potongan 1')}
+            <th colspan="2" class="num">Potongan 2</th>
+            <th colspan="2" class="num">Potongan 3</th>
             <th rowspan="2" class="num">Total</th>
           </tr>
-          <tr>${thSub}${thSub}${thSub}${kolomIns.map(() => thSub).join('')}${thSub}</tr>
+          <tr>${thSub}${thSub}${thSub}${kolomIns.map(() => thSub).join('')}${thSub}<th>Jenis</th><th class="num">Jumlah</th><th>Jenis</th><th class="num">Jumlah</th></tr>
         </thead>
         <tbody>${aktif.map((g, i) => {
           const pf = prefillIns(g, kolomIds, namaToId);
           const sumIns = kolomIns.reduce((a, c) => a + jmlKomp(pf.n[c.k] || 0, pf.v[c.k] || 0), 0);
           const total0 = jmlKomp(g.gaji_pokok, g.gaji_pokok_vol) + jmlKomp(g.gaji_pokok_sma, g.gaji_pokok_sma_vol)
-            + jmlKomp(g.tunjangan, g.tunjangan_vol) + sumIns - jmlKomp(g.potongan, g.potongan_vol);
+            + jmlKomp(g.tunjangan, g.tunjangan_vol) + sumIns - totalPotongan(g);
           return `
           <tr data-gid="${esc(g.id)}">
             <td><input type="checkbox" class="gj-cek" checked></td>
@@ -5099,10 +5124,14 @@ function modalBayar(opt) {
             ${selKomp('gj-in', 'tunjangan', g.tunjangan, g.tunjangan_vol)}
             ${kolomIns.map(c => selIns(c.k, pf.n[c.k] || 0, pf.v[c.k] || 0)).join('')}
             ${selKomp('gj-in', 'potongan', g.potongan, g.potongan_vol)}
+            <td><input type="text" class="gj-in-txt" data-f="potongan_2_jenis" value="${esc(g.potongan_2_jenis || '')}" placeholder="Jenis" title="Jenis potongan 2" style="${gayaSel};min-width:96px"></td>
+            <td class="num"><input type="number" class="gj-in num" data-f="potongan_2" min="0" step="1000" value="${Number(g.potongan_2) || 0}" placeholder="Rp" title="Jumlah potongan 2 (Rp)" style="${gayaSel};min-width:86px"></td>
+            <td><input type="text" class="gj-in-txt" data-f="potongan_3_jenis" value="${esc(g.potongan_3_jenis || '')}" placeholder="Jenis" title="Jenis potongan 3" style="${gayaSel};min-width:96px"></td>
+            <td class="num"><input type="number" class="gj-in num" data-f="potongan_3" min="0" step="1000" value="${Number(g.potongan_3) || 0}" placeholder="Rp" title="Jumlah potongan 3 (Rp)" style="${gayaSel};min-width:86px"></td>
             <td class="num neg gj-rt">${fmt(total0)}</td>
           </tr>`; }).join('')}</tbody>
         <tfoot><tr style="background:var(--surface-2)">
-          <td colspan="${16 + kolomIns.length * 3}"><strong>Total terpilih — <span id="gj-terpilih">${aktif.length} orang</span></strong></td>
+          <td colspan="${20 + kolomIns.length * 3}"><strong>Total terpilih — <span id="gj-terpilih">${aktif.length} orang</span></strong></td>
           <td class="num"><strong id="gj-total">Rp 0</strong></td>
         </tr></tfoot>
       </table>
@@ -5128,7 +5157,8 @@ function modalBayar(opt) {
       let rt = 0;
       if (on) {
         rt = jmlKomp(v.gaji_pokok, vol.gaji_pokok_vol) + jmlKomp(v.gaji_pokok_sma, vol.gaji_pokok_sma_vol)
-           + jmlKomp(v.tunjangan, vol.tunjangan_vol) + ins - jmlKomp(v.potongan, vol.potongan_vol);
+           + jmlKomp(v.tunjangan, vol.tunjangan_vol) + ins
+           - (jmlKomp(v.potongan, vol.potongan_vol) + (v.potongan_2 || 0) + (v.potongan_3 || 0));
         n++;
       }
       $('.gj-rt', tr).textContent = fmt(rt);
@@ -5166,6 +5196,12 @@ function modalBayar(opt) {
       }
       put('tunjangan', it.tunjangan);        put('tunjangan_vol', it.tunjangan_vol);
       put('potongan', it.potongan);          put('potongan_vol', it.potongan_vol);
+      const tMap = {};
+      $$('.gj-in-txt', tr).forEach(i => { tMap[i.dataset.f] = i; });
+      if (it.potongan_2 !== undefined) { put('potongan_2', it.potongan_2); }
+      if (it.potongan_3 !== undefined) { put('potongan_3', it.potongan_3); }
+      if (tMap.potongan_2_jenis) { tMap.potongan_2_jenis.value = String(it.potongan_2_jenis || ''); }
+      if (tMap.potongan_3_jenis) { tMap.potongan_3_jenis.value = String(it.potongan_3_jenis || ''); }
       /* rincian insentif per jenis → kolom yang sama (fallback nama bila jenis_id kosong) */
       const pf = prefillIns(it, kolomIds, namaToId);
       const volMap = {};
@@ -5248,6 +5284,7 @@ function modalBayar(opt) {
       const o = { guru_id: tr.dataset.gid };
       $$('.gj-in', tr).forEach(inp => { o[inp.dataset.f] = Number(inp.value) || 0; });
       $$('.gj-in-vol', tr).forEach(inp => { o[inp.dataset.f] = Number(inp.value) || 0; });
+      $$('.gj-in-txt', tr).forEach(inp => { o[inp.dataset.f] = inp.value.trim(); });
       const rinci = [];
       const ivol = {};
       $$('.gj-insvol', tr).forEach(inp => { ivol[inp.dataset.k] = Number(inp.value) || 0; });
@@ -5318,7 +5355,7 @@ function modalBayar(opt) {
   };
 }
 
-/* ---------- Rekap Insentif: template & import Excel flat 45 kolom (format PDF) ---------- */
+/* ---------- Rekap Insentif: template & import Excel flat 49 kolom (format PDF) ---------- */
 function insHeaderFlat() {
   /* label unik per kolom — sejajar urut INS_LEAVES; kolom hitung ('calc') & 'no' diabaikan saat import */
   const m = {
@@ -5335,7 +5372,10 @@ function insHeaderFlat() {
     i2j: 'Insentif 2 Jenis', i2v: 'Insentif 2 Vol', i2s: 'Insentif 2 Satuan', i2n: 'Insentif 2 Jumlah',
     i3j: 'Insentif 3 Jenis', i3v: 'Insentif 3 Vol', i3s: 'Insentif 3 Satuan', i3n: 'Insentif 3 Jumlah',
     i4j: 'Insentif 4 Jenis', i4v: 'Insentif 4 Vol', i4s: 'Insentif 4 Satuan', i4n: 'Insentif 4 Jumlah',
-    ekstrak: 'Ekstrak urikuler', potj: 'Potongan Jenis', potn: 'Potongan Jumlah',
+    ekstrak: 'Ekstrak urikuler',
+    potj: 'Potongan Jenis', potn: 'Potongan Jumlah',
+    pot2j: 'Potongan 2 Jenis', pot2n: 'Potongan 2 Jumlah',
+    pot3j: 'Potongan 3 Jenis', pot3n: 'Potongan 3 Jumlah',
     tseb: 'Total Sebelum Potongan', tses: 'Jumlah Setelah Potongan',
   };
   return INS_LEAVES.map(l => ({ id: l.id, label: m[l.id] || l.label, t: l.t }));
@@ -5360,7 +5400,7 @@ function unduhTemplateRekap() {
 function importRekap(grid, periode) {
   let parsed = [];
   openModal('📥 Import Rekap Insentif — ' + esc(periodeLabel(periode)), `
-    <p class="hint">Header baris pertama = <strong>45 kolom datar</strong> sesuai format PDF (lihat <em>⬇ Template CSV</em>). Kolom <strong>No</strong> &amp; <strong>kolom hitung</strong> (Jumlah/Total/Total Sebelum/Setelah Potongan) boleh diisi — nilai hitung diabaikan &amp; dihitung ulang. Seluruh baris di canvas akan <strong>diganti</strong> isi file (ada konfirmasi bila canvas terisi). Angka boleh memakai format <em>23.000</em> / <em>Rp 23.000</em> / <em>1.234,56</em>.</p>
+    <p class="hint">Header baris pertama = <strong>49 kolom datar</strong> sesuai format PDF (lihat <em>⬇ Template CSV</em>). Kolom <strong>No</strong> &amp; <strong>kolom hitung</strong> (Jumlah/Total/Total Sebelum/Setelah Potongan) boleh diisi — nilai hitung diabaikan &amp; dihitung ulang. Seluruh baris di canvas akan <strong>diganti</strong> isi file (ada konfirmasi bila canvas terisi). Angka boleh memakai format <em>23.000</em> / <em>Rp 23.000</em> / <em>1.234,56</em>.</p>
     <div class="flex wrap-actions" style="margin-top:12px">
       <button class="btn" id="im-r-tpl">⬇ Template CSV</button>
       <label class="btn btn-primary" style="cursor:pointer">📥 Pilih File (.xlsx / .csv)<input type="file" id="im-r-file" accept=".xlsx,.xls,.csv" hidden></label>
@@ -5537,12 +5577,18 @@ function slipHTML(b, it, elId) {
     ? rinci.reduce((a, e) => a + jmlKomp(e.nominal, e.volume), 0)
     : (Number(it.insentif) || 0);
 
-  /* D — Potongan: nama jenis = kolom "Jenis" yang di-entry pada Rekap Insentif
-     (sudah dua arah Rekap ↔ Data Guru — ambil dari data guru dulu, batch jadi cadangan) */
+  /* D — Potongan (3 pasang kolom: Jenis & Jumlah): nama jenis dari Rekap Insentif
+     (sudah dua arah Rekap ↔ Data Guru — ambil dari data guru dulu utk Potongan 1, batch utk 2 & 3) */
   const potJenisRekap = guruIt ? String(guruIt.potongan_jenis || '').trim() : '';
   const potNama = potJenisRekap || String(it.potongan_jenis || '').trim() || 'Potongan';
-  const potJml  = jmlKomp(it.potongan, it.potongan_vol);
-  const rPot    = anak(potNama, it.potongan, it.potongan_vol);
+  const pot2Nama = String(it.potongan_2_jenis || '').trim() || (guruIt ? String(guruIt.potongan_2_jenis || '').trim() : '') || 'Potongan 2';
+  const pot3Nama = String(it.potongan_3_jenis || '').trim() || (guruIt ? String(guruIt.potongan_3_jenis || '').trim() : '') || 'Potongan 3';
+  const pot2Jml = Number(it.potongan_2) || 0;
+  const pot3Jml = Number(it.potongan_3) || 0;
+  const potJml  = jmlKomp(it.potongan, it.potongan_vol) + pot2Jml + pot3Jml;
+  const rPot    = anak(potNama, it.potongan, it.potongan_vol)
+    + (pot2Jml > 0 ? anak(pot2Nama, pot2Jml, 0) : '')
+    + (pot3Jml > 0 ? anak(pot3Nama, pot3Jml, 0) : '');
 
   /* Total Insentif sebelum potongan = A (pokok SMP/SMA) + B (seluruh tunjangan) + C (seluruh rincian) */
   const totalSebelum = jmlKomp(it.gaji_pokok, it.gaji_pokok_vol)
@@ -5854,7 +5900,7 @@ async function kirimSemuaSlip(b, tombol) {
 /* ---------- cetak tabel Data Guru & Karyawan — kertas F4 landscape, margin 0,5 cm ---------- */
 /* =========================================================
    REKAP INSENTIF BULANAN — grid spreadsheet <canvas>
-   meniru format PDF "Insentif November": 45 kolom,
+   meniru format PDF "Insentif November": 49 kolom,
    header berlapis 4 baris, sel Jumlah/Total dihitung
    otomatis, cetak F4 landscape margin 0,3 cm
    ========================================================= */
@@ -5881,7 +5927,9 @@ const INS_LEAVES = (() => {
     add(pfx + 's', 'Satuan', 50, 'num'); add(pfx + 'n', 'Jumlah', 58, 'calc');
   });
   add('ekstrak', 'Ekstrak urikuler', 62, 'num');
-  add('potj', 'Jenis', 150, 'text'); add('potn', 'Jumlah', 70, 'num');
+  add('potj', 'Jenis', 120, 'text'); add('potn', 'Jumlah', 70, 'num');
+  add('pot2j', 'Jenis', 120, 'text'); add('pot2n', 'Jumlah', 70, 'num');
+  add('pot3j', 'Jenis', 120, 'text'); add('pot3n', 'Jumlah', 70, 'num');
   add('tseb', 'Total Sebelum Potongan', 78, 'calc');
   add('tses', 'Jumlah Setelah Potongan', 86, 'calc');
   return L;
@@ -5910,15 +5958,18 @@ const INS_HEAD = (() => {
     sel(b + 2, b + 2, 2, 3, 'Satuan'); sel(b + 3, b + 3, 2, 3, 'Jumlah');
   }
   sel(40, 40, 2, 3, 'Ekstrak', 'urikuler');
-  sel(41, 42, 0, 1, 'Potongan'); sel(41, 41, 2, 3, 'Jenis'); sel(42, 42, 2, 3, 'Jumlah');
-  sel(43, 43, 0, 3, 'Total', 'Sebelum', 'Potongan');
-  sel(44, 44, 0, 3, 'Jumlah Setelah', 'Potongan');
+  sel(41, 46, 0, 0, 'Potongan');
+  sel(41, 42, 1, 1, 'Potongan 1'); sel(41, 41, 2, 3, 'Jenis'); sel(42, 42, 2, 3, 'Jumlah');
+  sel(43, 44, 1, 1, 'Potongan 2'); sel(43, 43, 2, 3, 'Jenis'); sel(44, 44, 2, 3, 'Jumlah');
+  sel(45, 46, 1, 1, 'Potongan 3'); sel(45, 45, 2, 3, 'Jenis'); sel(46, 46, 2, 3, 'Jumlah');
+  sel(47, 47, 0, 3, 'Total', 'Sebelum', 'Potongan');
+  sel(48, 48, 0, 3, 'Jumlah Setelah', 'Potongan');
   H.sort((a, b) => (a.c0 - b.c0) || (a.r0 - b.r0));
   return H;
 })();
 
-/* Data Guru & Karyawan — kanvas 48 kolom: 3 kolom identitas (No WA, Kelompok,
-   Status) + 45 kolom komponen gaji persis urutan INS_LEAVES */
+/* Data Guru & Karyawan — kanvas 52 kolom: 3 kolom identitas (No WA, Kelompok,
+   Status) + 49 kolom komponen gaji persis urutan INS_LEAVES */
 const GRU_LEAVES = (() => {
   const L = [];
   const add = (id, label, w, t) => { L.push({ id, label, w, t }); };
@@ -5981,6 +6032,14 @@ function guruKeBaris(g) {
   if (pot > 0) { c.potn = pot; }
   const potJ = String(g.potongan_jenis || '').trim();
   if (potJ) { c.potj = potJ; }
+  const pot2 = Number(g.potongan_2) || 0;
+  if (pot2 > 0) { c.pot2n = pot2; }
+  const pot2J = String(g.potongan_2_jenis || '').trim();
+  if (pot2J) { c.pot2j = pot2J; }
+  const pot3 = Number(g.potongan_3) || 0;
+  if (pot3 > 0) { c.pot3n = pot3; }
+  const pot3J = String(g.potongan_3_jenis || '').trim();
+  if (pot3J) { c.pot3j = pot3J; }
   const sisa = [];
   let slot = 0;
   const rinci = (Array.isArray(g.insentif_rinci) && g.insentif_rinci.length) ? g.insentif_rinci
@@ -6050,7 +6109,7 @@ function insHitung(b, id) {
     INS_SUM_RAW.forEach(k => { s += insNum(b, k); });
     return s;
   }
-  if (id === 'tses') { return insHitung(b, 'tseb') - insNum(b, 'potn'); }
+  if (id === 'tses') { return insHitung(b, 'tseb') - insNum(b, 'potn') - insNum(b, 'pot2n') - insNum(b, 'pot3n'); }
   return 0;
 }
 function insSelTeks(leaf, b, i) {
@@ -7134,18 +7193,18 @@ function unduhPdfGaji(b) {
 function headerGuru() {
   const customJenis = (GJ.jenis || []).map(j => j.nama);
   if (!customJenis.length) customJenis.push('Insentif Tahfidz');
-  return ['No', 'Nama', 'Jabatan', 'Kelompok', 'No WA', 'Gaji Pokok', 'Volume Pokok', 'Tunjangan', 'Volume Tunjangan', ...customJenis, 'Potongan', 'Volume Potongan', 'Status'];
+  return ['No', 'Nama', 'Jabatan', 'Kelompok', 'No WA', 'Gaji Pokok', 'Volume Pokok', 'Tunjangan', 'Volume Tunjangan', ...customJenis, 'Potongan', 'Volume Potongan', 'Jenis Potongan', 'Potongan 2 Jenis', 'Potongan 2 Jumlah', 'Potongan 3 Jenis', 'Potongan 3 Jumlah', 'Status'];
 }
 function unduhTemplateGuru() {
   downloadCsv('template-import-guru.csv', [
     headerGuru(),
-    [1, 'Ust. Ahmad Fauzi', 'Guru Tahfidz', '081234567890', 3000000, 1, 300000, 1, 500000, 0, '', 'aktif']
+    [1, 'Ust. Ahmad Fauzi', 'Guru Tahfidz', 'SMP dan SMA', '081234567890', 3000000, 1, 300000, 1, 500000, 0, '', '', '', 0, '', 0, 'aktif']
   ]);
 }
 function importGuru() {
   let parsed = [];
   openModal('📥 Import Data Guru & Karyawan dari Excel', `
-    <p class="hint">Header kolom baris pertama harus cocok: <em>Nama, Jabatan, No WA, Gaji Pokok, Volume Pokok, Tunjangan, Volume Tunjangan, Potongan, Volume Potongan, Status (aktif/nonaktif)</em>. Satuan = harga per satuan (Rp); kosongkan Volume bila kolom Nominal sudah berupa jumlah total (Jumlah = Volume × Satuan). Kolom lain yang bernilai angka otomatis dijadikan master <strong>Jenis Insentif</strong> (mis. <em>Insentif Tahfidz, Bonus Kegiatan</em>).</p>
+    <p class="hint">Header kolom baris pertama harus cocok: <em>Nama, Jabatan, No WA, Gaji Pokok, Volume Pokok, Tunjangan, Volume Tunjangan, Potongan, Volume Potongan, Jenis Potongan, Potongan 2 Jenis, Potongan 2 Jumlah, Potongan 3 Jenis, Potongan 3 Jumlah, Status (aktif/nonaktif)</em>. Satuan = harga per satuan (Rp); kosongkan Volume bila kolom Nominal sudah berupa jumlah total (Jumlah = Volume × Satuan). Kolom lain yang bernilai angka otomatis dijadikan master <strong>Jenis Insentif</strong> (mis. <em>Insentif Tahfidz, Bonus Kegiatan</em>).</p>
     <div class="flex wrap-actions" style="margin-top:12px">
       <button class="btn" id="im-g-tpl">⬇ Template CSV</button>
       <label class="btn btn-primary" style="cursor:pointer">📥 Pilih File (.xlsx / .csv)<input type="file" id="im-g-file" accept=".xlsx,.xls,.csv" hidden></label>
@@ -7354,6 +7413,11 @@ async function pageGaji() {
           const pSma = jmlKomp(Number(it.gaji_pokok_sma) || 0, Number(it.gaji_pokok_sma_vol) || 0);
           const tPokok = [['Pokok SMP', pSmp]].concat(pSma > 0 ? [['Pokok SMA', pSma]] : [])
             .map(p => p[0] + ': ' + fmt(p[1])).join(' • ');
+          const tPot = [
+            [it.potongan_jenis || 'Potongan 1', jmlKomp(it.potongan, it.potongan_vol), volTeks(it.potongan_vol, it.potongan)],
+            [it.potongan_2_jenis || 'Potongan 2', Number(it.potongan_2) || 0, ''],
+            [it.potongan_3_jenis || 'Potongan 3', Number(it.potongan_3) || 0, ''],
+          ].filter(p => p[1] > 0).map(p => p[0] + ': ' + fmt(p[1]) + (p[2] ? ' (' + p[2] + ')' : '')).join(' • ');
           return `
           <tr>
             <td class="num muted">${i + 1}</td>
@@ -7361,7 +7425,7 @@ async function pageGaji() {
             <td class="num" title="${esc(tPokok)}">${fmt(pSmp + pSma)}</td>
             <td class="num"${volTitle(it.tunjangan_vol, it.tunjangan)}>${fmt(jmlKomp(it.tunjangan, it.tunjangan_vol))}</td>
             <td class="num" ${(Array.isArray(it.insentif_rinci) && it.insentif_rinci.length) ? `title="${esc(it.insentif_rinci.map(e => (e.nama || 'Insentif') + ': ' + fmt(jmlKomp(e.nominal, e.volume)) + (Number(e.volume) > 0 ? ` (${volTeks(e.volume, e.nominal)})` : '')).join(' • '))}"` : ''}>${fmt(it.insentif)}</td>
-            <td class="num"${volTitle(it.potongan_vol, it.potongan)}>${fmt(jmlKomp(it.potongan, it.potongan_vol))}</td>
+            <td class="num"${tPot ? ` title="${esc(tPot)}"` : ''}>${fmt(totalPotongan(it))}</td>
             <td class="num neg">${fmt(it.total)}</td>
             <td class="nowrap" data-gj-status-it="${i}">${gajiStatusItem(it)}</td>
             <td class="nowrap tbl-aksi"><button class="btn btn-sm" data-gj-slip="${i}">🖨️ Slip</button></td>
@@ -7478,7 +7542,7 @@ async function pageGaji() {
   const cardGuru = `
     <div class="card no-print">
       <div class="card-head"><h3>👥 Data Guru & Karyawan (${fKel ? tampil.length + ' dari ' + semuaGuru.length : semuaGuru.length})</h3>
-        <span class="muted">kanvas 48 kolom (No WA, Kelompok, Status + 45 kolom komponen gaji) — terisi otomatis saat Rekap disimpan; klik sel lalu ketik untuk mengedit (Ctrl+C/V salin–tempel rentang), lalu <strong>💾 Simpan</strong> (nama baru = tambah guru)</span></div>
+        <span class="muted">kanvas 52 kolom (No WA, Kelompok, Status + 49 kolom komponen gaji) — terisi otomatis saat Rekap disimpan; klik sel lalu ketik untuk mengedit (Ctrl+C/V salin–tempel rentang), lalu <strong>💾 Simpan</strong> (nama baru = tambah guru)</span></div>
       ${submenuKel}
       <div class="card-pad flex" style="gap:8px;flex-wrap:wrap;align-items:flex-end">
         <div class="field grow" style="min-width:200px"><label>Cari</label><input id="gj-cari" value="${esc(f.q)}" placeholder="nama / jabatan / no. WA" autocomplete="off"></div>
@@ -7499,12 +7563,12 @@ async function pageGaji() {
   const cardRekap = `
     <div class="card no-print">
       <div class="card-head"><h3>📋 Rekap Insentif Bulanan</h3>
-        <span class="muted">spreadsheet 45 kolom sesuai format PDF — import Excel / isi dari data guru, klik sel lalu ketik untuk mengedit (Tab/Enter pindah, Esc batal), sel abu-abu = hasil hitung otomatis; tandai rentang dgn seret / Shift+klik / Shift+panah → <strong>Ctrl+C</strong> salin, <strong>Ctrl+V</strong> tempel (Excel), <strong>Del</strong> hapus rentang; saat <strong>💾 Simpan</strong> data otomatis tersinkron ke Data Guru &amp; nama rincian jadi master Jenis Insentif</span></div>
+        <span class="muted">spreadsheet 49 kolom sesuai format PDF — import Excel / isi dari data guru, klik sel lalu ketik untuk mengedit (Tab/Enter pindah, Esc batal), sel abu-abu = hasil hitung otomatis; tandai rentang dgn seret / Shift+klik / Shift+panah → <strong>Ctrl+C</strong> salin, <strong>Ctrl+V</strong> tempel (Excel), <strong>Del</strong> hapus rentang; saat <strong>💾 Simpan</strong> data otomatis tersinkron ke Data Guru &amp; nama rincian jadi master Jenis Insentif</span></div>
       <div class="card-pad flex" style="gap:8px;flex-wrap:wrap;align-items:flex-end">
         <div class="field" style="min-width:150px"><label>Periode</label>
           <input type="month" id="gj-ins-periode" value="${esc(f.insPeriode || '')}"></div>
         <button class="btn" id="gj-ins-guru" title="Tambahkan baris untuk tiap guru aktif (nama, pokok, tunjangan, insentif rinci, potongan)">👥 Isi dari Guru</button>
-        <button class="btn" id="gj-ins-import" title="Import Excel 45 kolom sesuai format PDF">📥 Import Excel</button>
+        <button class="btn" id="gj-ins-import" title="Import Excel 49 kolom sesuai format PDF">📥 Import Excel</button>
         <button class="btn" id="gj-ins-tambah">＋ Baris</button>
         <button class="btn" id="gj-ins-hapus-baris" title="Hapus baris yang sedang dipilih">✕ Hapus Baris</button>
         <span class="grow"></span>
@@ -7519,9 +7583,9 @@ async function pageGaji() {
   /* sub-menu gaji — ALUR 3 LANGKAH berurutan: Rekap Insentif → Data Guru → Jenis Insentif (hanya bagian aktif dirender) */
   const langkahGaji = [
     { id: 'rekap', ico: '📋', label: 'Rekap Insentif', n: (GJ.insList || []).length, done: (GJ.insList || []).length > 0,
-      teks: 'pilih bulan → <strong>📥 Import Excel</strong> 45 kolom (format PDF) atau <strong>👥 Isi dari Guru</strong> / <strong>＋ Baris</strong> → edit sel (Tab/Enter pindah, Esc batal) → <strong>💾 Simpan</strong> — saat disimpan data <strong>otomatis tersinkron ke Data Guru</strong> &amp; nama rincian otomatis jadi master Jenis Insentif' },
+      teks: 'pilih bulan → <strong>📥 Import Excel</strong> 49 kolom (format PDF) atau <strong>👥 Isi dari Guru</strong> / <strong>＋ Baris</strong> → edit sel (Tab/Enter pindah, Esc batal) → <strong>💾 Simpan</strong> — saat disimpan data <strong>otomatis tersinkron ke Data Guru</strong> &amp; nama rincian otomatis jadi master Jenis Insentif' },
     { id: 'guru', ico: '👥', label: 'Data Guru & Karyawan', n: GJ.guru.length, done: GJ.guru.length > 0,
-      teks: 'terisi <strong>otomatis saat Rekap disimpan</strong> — edit langsung di kanvas 48 kolom (pokok, tunjangan, insentif, potongan, No WA, Kelompok, Status) → <strong>💾 Simpan</strong>; nama baru = tambah guru' },
+      teks: 'terisi <strong>otomatis saat Rekap disimpan</strong> — edit langsung di kanvas 52 kolom (pokok, tunjangan, insentif, potongan 1–3, No WA, Kelompok, Status) → <strong>💾 Simpan</strong>; nama baru = tambah guru' },
     { id: 'insentif', ico: '🎯', label: 'Jenis Insentif', n: GJ.jenis.length, done: GJ.jenis.length > 0,
       teks: 'nama rincian dari Rekap <strong>otomatis terbuat</strong> jadi master jenis — tinggal atur <strong>Akun Pemasukan</strong> per jenis (kas yang ditarik saat bayar)' },
   ];
