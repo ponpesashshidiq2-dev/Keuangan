@@ -4913,11 +4913,14 @@ function selAkunPemasukan(sel) {
     + list.map(a => `<option value="${esc(a)}" ${a === v ? 'selected' : ''}>${esc(a)}</option>`).join('');
 }
 
-/** Kelompok guru — urutan resmi tampilan, cetak & sheet Excel */
-const KELOMPOK = ['Kepondokan', 'SMP dan SMA', 'Karyawan', 'Pengabdian'];
+/** Kelompok guru — urutan resmi tampilan, submenu filter, cetak & sheet Excel
+ *  (Kepesantrenan di paling atas; ejaan lain yg mengandung "pesantren" ikut naik
+ *   tanpa mengubah label asli pada data) */
+const KELOMPOK = ['Kepesantrenan', 'Kepondokan', 'SMP dan SMA', 'Karyawan', 'Pengabdian'];
 function urutKelompokIdx(k) {
   const s = String(k || '').trim().toLowerCase();
   if (!s) return KELOMPOK.length + 1;          /* Tanpa Kelompok paling akhir */
+  if (s.indexOf('pesantren') >= 0) return -1;  /* kepesantrenan & varian: paling atas */
   const i = KELOMPOK.findIndex(x => x.toLowerCase() === s);
   return i >= 0 ? i : KELOMPOK.length;         /* kelompok kustom setelah bawaan */
 }
@@ -7168,7 +7171,7 @@ async function insInitTab(f) {
 }
 
 /** Export Excel (.xlsx) Data Guru & Karyawan — setiap kelompok 1 sheet
- *  (urutan resmi: Kepondokan, SMP dan SMA, Karyawan, Pengabdian, kustom, Tanpa Kelompok) */
+ *  (urutan resmi: Kepesantren/Kepesantrenan bila ada, Kepondokan, SMP dan SMA, Karyawan, Pengabdian, kustom, Tanpa Kelompok) */
 function namaSheetExcel(nama, terpakai) {
   let s = String(nama || 'Tanpa Kelompok').replace(/[\\/?*[\]:]/g, ' ').trim();
   if (!s) s = 'Tanpa Kelompok';
@@ -7182,9 +7185,6 @@ function namaSheetExcel(nama, terpakai) {
   return unik;
 }
 function exportGuruExcel(barisSemua, catatan) {
-  if (typeof XLSX === 'undefined') {
-    return toast('Library Excel belum termuat (butuh internet). Muat ulang halaman lalu coba lagi.', 'error');
-  }
   const bersihkan = (barisSemua || []).filter(b =>
     b && (String(b.nama || '').trim() || Object.keys(b.c || {}).length)
   );
@@ -7197,86 +7197,359 @@ function exportGuruExcel(barisSemua, catatan) {
     if (!grup.has(key)) grup.set(key, []);
     grup.get(key).push(b);
   });
-  const urutan = KELOMPOK.slice();
-  Array.from(grup.keys())
-    .filter(k => k && !KELOMPOK.includes(k))
-    .sort((a, b) => a.localeCompare(b, 'id'))
-    .forEach(k => urutan.push(k));
-  if (grup.has('') && grup.get('').length) urutan.push('');
+  /* hanya kelompok berisi anggota yg jadi sheet — urut resmi (Kepesantrenan di atas,
+     kelompok kustom menyusul, Tanpa Kelompok paling akhir) */
+  const urutan = Array.from(grup.keys()).filter(k => grup.get(k).length)
+    .sort((a, b) => {
+      const ia = urutKelompokIdx(a), ib = urutKelompokIdx(b);
+      if (ia !== ib) return ia - ib;
+      return a.localeCompare(b, 'id');
+    });
 
   const KOL_TOTAL = new Set([...INS_SUM_RAW, ...INS_SUM_CALC, 'potn', 'pot2n', 'pot3n', 'tseb', 'tses']);
   const maxR = GRU_HEAD.reduce((m, h) => Math.max(m, h.r1), -1) + 1;
   const nC = GRU_LEAVES.length;
-  const rowHead0 = 3;
-  const wb = XLSX.utils.book_new();
+  const rowHead0 = 3;              /* 0 judul · 1 info · 2 pemisah · 3.. header */
+  const rowData0 = rowHead0 + maxR;
+  const cols = GRU_LEAVES.map(l => Math.max(6, Math.round(l.w / 6.5)));
   const terpakai = new Set();
+  const sheets = [];
 
   urutan.forEach(key => {
     const label = key === '' ? 'Tanpa Kelompok' : key;
     const rows = (grup.get(key) || []).slice().sort((a, b) =>
       String(a.nama || '').localeCompare(String(b.nama || ''), 'id')
     );
-    const aoa = [];
-    const rTitle = new Array(nC).fill(''); rTitle[0] = 'DATA GURU & KARYAWAN — ' + label.toUpperCase();
+    const aoa = [], sty = [];
+    const tambah = (isi, gaya) => { aoa.push(isi); sty.push(gaya); };
+
+    const rJudul = new Array(nC).fill(''); rJudul[0] = 'DATA GURU & KARYAWAN — ' + label.toUpperCase();
     const rInfo = new Array(nC).fill(''); rInfo[0] = rows.length + ' orang · Diunduh ' + tglLabel(today());
-    aoa.push(rTitle, rInfo, new Array(nC).fill(''));
-    for (let r = 0; r < maxR; r++) aoa.push(new Array(nC).fill(''));
-    GRU_HEAD.forEach(h => {
-      aoa[rowHead0 + h.r0][h.c0] = h.lines.join(' ');
-    });
+    tambah(rJudul, new Array(nC).fill(XLS_S.JUDUL));
+    tambah(rInfo, new Array(nC).fill(XLS_S.INFO));
+    tambah(new Array(nC).fill(''), new Array(nC).fill(0));   /* pemisah tipis */
+
+    for (let r = 0; r < maxR; r++) {
+      const isi = new Array(nC).fill('');
+      GRU_HEAD.forEach(h => { if (h.r0 === r) { isi[h.c0] = h.lines.join(' '); } });
+      tambah(isi, new Array(nC).fill(XLS_S.HEAD));
+    }
 
     const merges = GRU_HEAD
       .filter(h => h.c1 > h.c0 || h.r1 > h.r0)
       .map(h => ({ s: { r: rowHead0 + h.r0, c: h.c0 }, e: { r: rowHead0 + h.r1, c: h.c1 } }));
+    merges.push({ s: { r: 0, c: 0 }, e: { r: 0, c: nC - 1 } });   /* judul & info membentang penuh */
+    merges.push({ s: { r: 1, c: 0 }, e: { r: 1, c: nC - 1 } });
 
     const sum = {};
     rows.forEach((b, i) => {
-      const row = new Array(nC).fill('');
+      const zebra = i % 2 === 1;
+      const isi = new Array(nC).fill('');
+      const gaya = new Array(nC).fill(0);
       GRU_LEAVES.forEach((l, cIdx) => {
-        if (l.t === 'no') { row[cIdx] = i + 1; return; }
+        if (l.t === 'no') { isi[cIdx] = i + 1; gaya[cIdx] = zebra ? XLS_S.NO_Z : XLS_S.NO; return; }
         if (l.t === 'text') {
           const v = l.id === 'nama' ? (b.nama || '') : ((b.c && b.c[l.id]) || '');
-          row[cIdx] = (v !== undefined && v !== null) ? String(v) : '';
+          isi[cIdx] = (v !== undefined && v !== null) ? String(v) : '';
+          gaya[cIdx] = zebra ? XLS_S.TEKS_Z : XLS_S.TEKS;
           return;
         }
         const n = l.t === 'num' ? insNum(b, l.id) : Math.round(insHitung(b, l.id));
         if (n) {
-          row[cIdx] = n;
+          isi[cIdx] = n;
           if (KOL_TOTAL.has(l.id)) sum[cIdx] = (sum[cIdx] || 0) + n;
         }
+        gaya[cIdx] = zebra ? XLS_S.ANGKA_Z : XLS_S.ANGKA;
       });
-      aoa.push(row);
+      tambah(isi, gaya);
     });
 
-    const rTotalIdx = aoa.length;
     if (rows.length) {
       const rTot = new Array(nC).fill('');
+      const gTot = new Array(nC).fill(XLS_S.TOT_TEKS);
       rTot[0] = 'TOTAL (' + rows.length + ' orang)';
-      Object.keys(sum).forEach(ci => { rTot[Number(ci)] = sum[ci]; });
-      aoa.push(rTot);
-      merges.push({ s: { r: rTotalIdx, c: 0 }, e: { r: rTotalIdx, c: 1 } });
-    }
-
-    const ws = XLSX.utils.aoa_to_sheet(aoa);
-    ws['!merges'] = merges;
-    ws['!cols'] = GRU_LEAVES.map(l => ({ wch: Math.max(6, Math.round(l.w / 6.5)) }));
-
-    const rowData0 = rowHead0 + maxR;
-    const rowDataEnd = rows.length ? rTotalIdx : rowData0 - 1;
-    for (let r = rowData0; r <= rowDataEnd; r++) {
-      GRU_LEAVES.forEach((l, cIdx) => {
-        if (l.t !== 'num' && l.t !== 'calc') return;
-        const ref = XLSX.utils.encode_cell({ r, c: cIdx });
-        const cell = ws[ref];
-        if (cell && typeof cell.v === 'number') cell.z = '#,##0';
+      Object.keys(sum).forEach(ci => {
+        const c = Number(ci);
+        rTot[c] = sum[c];
+        gTot[c] = XLS_S.TOT_ANGKA;
       });
+      tambah(rTot, gTot);
+      merges.push({ s: { r: aoa.length - 1, c: 0 }, e: { r: aoa.length - 1, c: 1 } });
     }
-    XLSX.utils.book_append_sheet(wb, ws, namaSheetExcel(label, terpakai));
+
+    /* tinggi baris (satuan titik): judul lega, header 4 baris cukup utk teks terbungkus */
+    const rowH = { 0: 26, 1: 14, 2: 6 };
+    for (let r = 0; r < maxR; r++) { rowH[rowHead0 + r] = 18; }
+    if (rows.length) { rowH[aoa.length - 1] = 18; }
+
+    sheets.push({
+      nama: namaSheetExcel(label, terpakai),
+      xml: xlsxSheetXml({ aoa, sty, nC, cols, rowH, merges, beku: { x: 2, y: rowData0 } })
+    });
   });
 
   const namaFile = `data-guru-karyawan-${today()}.xlsx`;
-  XLSX.writeFile(wb, namaFile);
-  toast(`Excel diunduh: ${namaFile} (${urutan.length} sheet)` + (catatan ? ' — ' + catatan : ''));
+  if (!sheets.length) {
+    return toast('Belum ada data guru untuk diekspor', 'error');
+  }
+  try {
+    xlsxUnduh(namaFile, sheets, 'Data Guru & Karyawan');
+    toast(`Excel diunduh: ${namaFile} (${sheets.length} sheet)` + (catatan ? ' — ' + catatan : ''));
+  } catch (e) {
+    console.error(e);
+    toast('Gagal membuat file Excel: ' + (e && e.message ? e.message : e), 'error');
+  }
+}
+
+/* ================= Penulis .xlsx bergaya (tanpa library) =================
+   SheetJS edisi gratis tidak menulis gaya sel, maka berkas .xlsx disusun
+   langsung: judul & info berwarna, kepala tabel biru tebal (teks terbungkus),
+   baris zebra, border tipis, baris TOTAL menonjol, angka #,##0, lebar kolom,
+   blok beku No+Nama & kepala, cetak landscape muat satu halaman. */
+const XLS_S = { JUDUL: 1, INFO: 2, HEAD: 3, TEKS: 4, TEKS_Z: 5, NO: 6, NO_Z: 7, ANGKA: 8, ANGKA_Z: 9, TOT_TEKS: 10, TOT_ANGKA: 11 };
+
+const XLS_STYLE_XML = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+  + '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+  + '<fonts count="6">'
+  + '<font><sz val="11"/><name val="Calibri"/></font>'                                            /* 0 baku */
+  + '<font><b/><sz val="14"/><color rgb="FF0D47A1"/><name val="Calibri"/></font>'                /* 1 judul */
+  + '<font><i/><sz val="9"/><color rgb="FF5B7290"/><name val="Calibri"/></font>'                 /* 2 info */
+  + '<font><b/><sz val="10"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font>'                /* 3 kepala */
+  + '<font><sz val="10"/><color rgb="FF0F2440"/><name val="Calibri"/></font>'                   /* 4 isi */
+  + '<font><b/><sz val="10"/><color rgb="FF0F2440"/><name val="Calibri"/></font>'                /* 5 total */
+  + '</fonts>'
+  + '<fills count="6">'
+  + '<fill><patternFill patternType="none"/></fill>'
+  + '<fill><patternFill patternType="gray125"/></fill>'
+  + '<fill><patternFill patternType="solid"><fgColor rgb="FFE3F0FD"/><bgColor indexed="64"/></patternFill></fill>' /* 2 pita judul */
+  + '<fill><patternFill patternType="solid"><fgColor rgb="FFF5F9FF"/><bgColor indexed="64"/></patternFill></fill>' /* 3 zebra */
+  + '<fill><patternFill patternType="solid"><fgColor rgb="FF1565C0"/><bgColor indexed="64"/></patternFill></fill>' /* 4 kepala */
+  + '<fill><patternFill patternType="solid"><fgColor rgb="FFD3E2F5"/><bgColor indexed="64"/></patternFill></fill>' /* 5 total */
+  + '</fills>'
+  + '<borders count="3">'
+  + '<border><left/><right/><top/><bottom/><diagonal/></border>'
+  + '<border>'
+  + '<left style="thin"><color rgb="FFAFC6E4"/></left><right style="thin"><color rgb="FFAFC6E4"/></right>'
+  + '<top style="thin"><color rgb="FFAFC6E4"/></top><bottom style="thin"><color rgb="FFAFC6E4"/></bottom><diagonal/>'
+  + '</border>'
+  + '<border>'
+  + '<left style="thin"><color rgb="FFAFC6E4"/></left><right style="thin"><color rgb="FFAFC6E4"/></right>'
+  + '<top style="medium"><color rgb="FF1565C0"/></top><bottom style="thin"><color rgb="FFAFC6E4"/></bottom><diagonal/>'
+  + '</border>'
+  + '</borders>'
+  + '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>'
+  + '<cellXfs count="12">'
+  + '<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>'                                                            /* 0 baku */
+  + '<xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1" applyAlignment="1"><alignment horizontal="left" vertical="center"/></xf>'                       /* 1 judul */
+  + '<xf numFmtId="0" fontId="2" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1" applyAlignment="1"><alignment horizontal="left" vertical="center"/></xf>'                       /* 2 info */
+  + '<xf numFmtId="0" fontId="3" fillId="4" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>' /* 3 kepala */
+  + '<xf numFmtId="0" fontId="4" fillId="0" borderId="1" xfId="0" applyFont="1" applyBorder="1" applyAlignment="1"><alignment horizontal="left" vertical="center"/></xf>'                     /* 4 teks */
+  + '<xf numFmtId="0" fontId="4" fillId="3" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="left" vertical="center"/></xf>'       /* 5 teks zebra */
+  + '<xf numFmtId="0" fontId="4" fillId="0" borderId="1" xfId="0" applyFont="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>'                    /* 6 no */
+  + '<xf numFmtId="0" fontId="4" fillId="3" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>'      /* 7 no zebra */
+  + '<xf numFmtId="3" fontId="4" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>'  /* 8 angka */
+  + '<xf numFmtId="3" fontId="4" fillId="3" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>' /* 9 angka zebra */
+  + '<xf numFmtId="0" fontId="5" fillId="5" borderId="2" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="left" vertical="center"/></xf>'        /* 10 total teks */
+  + '<xf numFmtId="3" fontId="5" fillId="5" borderId="2" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>' /* 11 total angka */
+  + '</cellXfs>'
+  + '<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>'
+  + '</styleSheet>';
+
+/** Nama kolom Excel: 0 → A, 25 → Z, 26 → AA */
+function xlsxCol(n) {
+  let s = '';
+  n += 1;
+  while (n > 0) { const m = (n - 1) % 26; s = String.fromCharCode(65 + m) + s; n = Math.floor((n - 1) / 26); }
+  return s;
+}
+function xlsxEsc(v) {
+  return String(v === null || v === undefined ? '' : v)
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '')
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&apos;');
+}
+let _xlsCrc = null;
+function xlsxCrc32(buf) {
+  if (!_xlsCrc) {
+    _xlsCrc = new Uint32Array(256);
+    for (let n = 0; n < 256; n++) {
+      let c = n;
+      for (let k = 0; k < 8; k++) { c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1); }
+      _xlsCrc[n] = c >>> 0;
+    }
+  }
+  let c = 0xFFFFFFFF;
+  for (let i = 0; i < buf.length; i++) { c = _xlsCrc[(c ^ buf[i]) & 0xFF] ^ (c >>> 8); }
+  return (c ^ 0xFFFFFFFF) >>> 0;
+}
+/** ZIP tanpa kompresi (metode 0 — diterima Excel & pembaca lain) */
+function xlsxZip(files) {
+  const enc = new TextEncoder();
+  const d = new Date();
+  const jam = ((d.getHours() & 31) << 11) | ((d.getMinutes() & 63) << 5) | ((d.getSeconds() / 2) & 31);
+  const tgl = (((d.getFullYear() - 1980) & 127) << 9) | (((d.getMonth() + 1) & 15) << 5) | (d.getDate() & 31);
+  const badan = [], tengah = [];
+  let offset = 0;
+  files.forEach(f => {
+    const nama = enc.encode(f.name);
+    const data = typeof f.data === 'string' ? enc.encode(f.data) : f.data;
+    const crc = xlsxCrc32(data);
+    const lh = new Uint8Array(30 + nama.length);
+    const lv = new DataView(lh.buffer);
+    lv.setUint32(0, 0x04034B50, true);
+    lv.setUint16(4, 20, true); lv.setUint16(6, 0x0800, true); lv.setUint16(8, 0, true);
+    lv.setUint16(10, jam, true); lv.setUint16(12, tgl, true);
+    lv.setUint32(14, crc, true); lv.setUint32(18, data.length, true); lv.setUint32(22, data.length, true);
+    lv.setUint16(26, nama.length, true); lv.setUint16(28, 0, true);
+    lh.set(nama, 30);
+    badan.push(lh, data);
+    const ch = new Uint8Array(46 + nama.length);
+    const cv = new DataView(ch.buffer);
+    cv.setUint32(0, 0x02014B50, true);
+    cv.setUint16(4, 20, true); cv.setUint16(6, 20, true);
+    cv.setUint16(8, 0x0800, true); cv.setUint16(10, 0, true);
+    cv.setUint16(12, jam, true); cv.setUint16(14, tgl, true);
+    cv.setUint32(16, crc, true); cv.setUint32(20, data.length, true); cv.setUint32(24, data.length, true);
+    cv.setUint16(28, nama.length, true); cv.setUint16(30, 0, true); cv.setUint16(32, 0, true);
+    cv.setUint16(34, 0, true); cv.setUint16(36, 0, true); cv.setUint32(38, 0, true);
+    cv.setUint32(42, offset, true);
+    ch.set(nama, 46);
+    tengah.push(ch);
+    offset += lh.length + data.length;
+  });
+  const ukuranTengah = tengah.reduce((a, b) => a + b.length, 0);
+  const end = new Uint8Array(22);
+  const ev = new DataView(end.buffer);
+  ev.setUint32(0, 0x06054B50, true);
+  ev.setUint16(4, 0, true); ev.setUint16(6, 0, true);
+  ev.setUint16(8, files.length, true); ev.setUint16(10, files.length, true);
+  ev.setUint32(12, ukuranTengah, true); ev.setUint32(16, offset, true);
+  ev.setUint16(20, 0, true);
+  const semua = badan.concat(tengah, [end]);
+  const total = semua.reduce((a, b) => a + b.length, 0);
+  const out = new Uint8Array(total);
+  let p = 0;
+  semua.forEach(a => { out.set(a, p); p += a.length; });
+  return out;
+}
+/** XML 1 lembar kerja — ops: {aoa, sty, nC, cols, rowH, merges, beku:{x,y}} */
+function xlsxSheetXml(ops) {
+  const aoa = ops.aoa, sty = ops.sty, nC = ops.nC;
+  const nR = aoa.length;
+  const refAkhir = xlsxCol(nC - 1) + nR;
+  let s = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+    + '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+    + '<sheetPr><pageSetUpPr fitToPage="1"/></sheetPr>'
+    + '<dimension ref="A1:' + refAkhir + '"/>'
+    + '<sheetViews><sheetView showGridLines="0" workbookViewId="0">';
+  const bx = (ops.beku && ops.beku.x) || 0, by = (ops.beku && ops.beku.y) || 0;
+  if (bx || by) {
+    const tl = xlsxCol(bx) + (by + 1);
+    s += '<pane xSplit="' + bx + '" ySplit="' + by + '" topLeftCell="' + tl + '" activePane="bottomRight" state="frozen"/>'
+      + '<selection pane="bottomRight" activeCell="' + tl + '" sqref="' + tl + '"/>';
+  }
+  s += '</sheetView></sheetViews><sheetFormatPr defaultRowHeight="15"/><cols>';
+  (ops.cols || []).forEach((w, i) => {
+    s += '<col min="' + (i + 1) + '" max="' + (i + 1) + '" width="' + w + '" customWidth="1"/>';
+  });
+  s += '</cols><sheetData>';
+  for (let r = 0; r < nR; r++) {
+    const ht = ops.rowH ? ops.rowH[r] : 0;
+    let isi = '';
+    for (let c = 0; c < nC; c++) {
+      const v = aoa[r][c];
+      const g = (sty[r] && sty[r][c]) || 0;
+      const kosong = v === '' || v === null || v === undefined;
+      if (kosong && !g) { continue; }
+      const ref = xlsxCol(c) + (r + 1);
+      if (!kosong && typeof v === 'number' && isFinite(v)) {
+        isi += '<c r="' + ref + '" s="' + g + '"><v>' + v + '</v></c>';
+      } else if (kosong) {
+        isi += '<c r="' + ref + '" s="' + g + '"/>';
+      } else {
+        isi += '<c r="' + ref + '" s="' + g + '" t="inlineStr"><is><t xml:space="preserve">' + xlsxEsc(v) + '</t></is></c>';
+      }
+    }
+    s += '<row r="' + (r + 1) + '"' + (ht ? ' ht="' + ht + '" customHeight="1"' : '') + '>' + isi + '</row>';
+  }
+  s += '</sheetData>';
+  const merges = ops.merges || [];
+  if (merges.length) {
+    s += '<mergeCells count="' + merges.length + '">';
+    merges.forEach(m => {
+      s += '<mergeCell ref="' + xlsxCol(m.s.c) + (m.s.r + 1) + ':' + xlsxCol(m.e.c) + (m.e.r + 1) + '"/>';
+    });
+    s += '</mergeCells>';
+  }
+  return s + '<pageMargins left="0.3" right="0.3" top="0.5" bottom="0.5" header="0.3" footer="0.3"/>'
+    + '<pageSetup orientation="landscape" fitToWidth="1" fitToHeight="0"/></worksheet>';
+}
+/** Rakit berkas .xlsx (1 sheet per kelompok) lalu unduh */
+function xlsxUnduh(namaFile, sheets, judul) {
+  const waktu = new Date().toISOString().replace(/\.\d+Z$/, 'Z');
+  const tipeLembar = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet';
+  const files = [];
+
+  let ct = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+    + '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+    + '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+    + '<Default Extension="xml" ContentType="application/xml"/>'
+    + '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'
+    + '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>'
+    + '<Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/>'
+    + '<Override PartName="/docProps/app.xml" ContentType="application/vnd.openxmlformats-officedocument.extended-properties+xml"/>';
+  sheets.forEach((s, i) => {
+    ct += '<Override PartName="/xl/worksheets/sheet' + (i + 1) + '.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>';
+  });
+  files.push({ name: '[Content_Types].xml', data: ct + '</Types>' });
+
+  files.push({ name: '_rels/.rels', data: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+    + '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+    + '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>'
+    + '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/>'
+    + '<Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/extended-properties" Target="docProps/app.xml"/>'
+    + '</Relationships>' });
+
+  files.push({ name: 'docProps/core.xml', data: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+    + '<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties"'
+    + ' xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/"'
+    + ' xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">'
+    + '<dc:title>' + xlsxEsc(judul || namaFile) + '</dc:title>'
+    + '<dc:creator>Aplikasi Keuangan Pondok Pesantren</dc:creator>'
+    + '<cp:lastModifiedBy>Aplikasi Keuangan Pondok Pesantren</cp:lastModifiedBy>'
+    + '<dcterms:created xsi:type="dcterms:W3CDTF">' + waktu + '</dcterms:created>'
+    + '<dcterms:modified xsi:type="dcterms:W3CDTF">' + waktu + '</dcterms:modified>'
+    + '</cp:coreProperties>' });
+
+  files.push({ name: 'docProps/app.xml', data: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+    + '<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties"'
+    + ' xmlns:vt="http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes">'
+    + '<Application>Aplikasi Keuangan Pondok Pesantren</Application></Properties>' });
+
+  let wb = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+    + '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"'
+    + ' xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>';
+  let rel = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+    + '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">';
+  sheets.forEach((s, i) => {
+    wb += '<sheet name="' + xlsxEsc(s.nama) + '" sheetId="' + (i + 1) + '" r:id="rId' + (i + 1) + '"/>';
+    rel += '<Relationship Id="rId' + (i + 1) + '" Type="' + tipeLembar + '" Target="worksheets/sheet' + (i + 1) + '.xml"/>';
+  });
+  rel += '<Relationship Id="rId' + (sheets.length + 1)
+    + '" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>';
+  files.push({ name: 'xl/workbook.xml', data: wb + '</sheets></workbook>' });
+  files.push({ name: 'xl/_rels/workbook.xml.rels', data: rel });
+  files.push({ name: 'xl/styles.xml', data: XLS_STYLE_XML });
+  sheets.forEach((s, i) => files.push({ name: 'xl/worksheets/sheet' + (i + 1) + '.xml', data: s.xml }));
+
+  const blob = new Blob([xlsxZip(files)], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url; a.download = namaFile;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
 }
 
 /* ---------- tab Data Guru & Karyawan — kanvas 48 kolom editable (upsert) ---------- */
@@ -7766,8 +8039,11 @@ async function pageGaji() {
   const semuaGuru = urutGuruKelompok(GJ.guru);
   const hitungKel = {};
   semuaGuru.forEach(g => { const k = String(g.kelompok || '').trim(); hitungKel[k] = (hitungKel[k] || 0) + 1; });
-  const kelUrut = KELOMPOK.filter(k => hitungKel[k]);
-  Object.keys(hitungKel).filter(k => k && !KELOMPOK.includes(k)).sort((a, b) => a.localeCompare(b)).forEach(k => kelUrut.push(k));
+  const kelUrut = Object.keys(hitungKel).filter(Boolean).sort((a, b) => {
+    const ia = urutKelompokIdx(a), ib = urutKelompokIdx(b);
+    if (ia !== ib) return ia - ib;
+    return a.localeCompare(b, 'id');
+  });
   const adaKosong = !!hitungKel[''];
   const fKel = String(f.kelompok || '');
   const tampil = fKel === '' ? semuaGuru
@@ -7793,7 +8069,7 @@ async function pageGaji() {
         <span class="grow"></span>
         <span class="muted" id="gj-guru-status" style="font-size:12px">…</span>
         <button class="btn" id="gj-guru-import">📥 Import Excel</button>
-        <button class="btn" id="gj-guru-excel" title="Download Excel (.xlsx) — setiap kelompok 1 sheet (Kepondokan, SMP dan SMA, Karyawan, Pengabdian)">📊 Download Excel</button>
+        <button class="btn" id="gj-guru-excel" title="Download Excel (.xlsx) bergaya warna — 1 sheet per kelompok berisi anggota (Kepesantrenan di atas, lalu Kepondokan, SMP dan SMA, Karyawan, Pengabdian, …, Tanpa Kelompok)">📊 Download Excel</button>
         <button class="btn" id="gj-guru-cetak" title="Cetak kanvas data guru — F4 landscape, margin 0,3 cm">🖨️ Cetak</button>
         <button class="btn" id="gj-guru-tambah-baris">＋ Baris</button>
         <button class="btn" id="gj-guru-hapus-baris" title="Hapus baris yang sedang dipilih">✕ Hapus Baris</button>

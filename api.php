@@ -4270,7 +4270,10 @@ function guru_kelompok($v): string {
     static $peta = ['smp' => 'SMP dan SMA', 'mts' => 'SMP dan SMA', 'sma' => 'SMP dan SMA', 'smp dan sma' => 'SMP dan SMA',
                     'kepondokan' => 'Kepondokan', 'ke pondokan' => 'Kepondokan', 'pondok' => 'Kepondokan',
                     'upj' => 'Karyawan', 'karyawan' => 'Karyawan', 'keryawan' => 'Karyawan',
-                    'pengabdian' => 'Pengabdian', 'pengabdian guru' => 'Pengabdian'];
+                    'pengabdian' => 'Pengabdian', 'pengabdian guru' => 'Pengabdian',
+                    'kepesantren' => 'Kepesantrenan', 'kepesantrenan' => 'Kepesantrenan',
+                    'pesantren' => 'Kepesantrenan', 'pesantrenan' => 'Kepesantrenan',
+                    'ke pesantrenan' => 'Kepesantrenan', 'kepesantrenan guru' => 'Kepesantrenan'];
     return $peta[lower($s)] ?? $s;
 }
 
