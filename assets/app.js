@@ -604,6 +604,12 @@ function navigate() {
   const garis = hash.indexOf('/');
   const rute = garis >= 0 ? hash.slice(0, garis) : hash;
   let bagian = garis >= 0 ? hash.slice(garis + 1) : '';
+  /* Rekap Insentif & Data Guru kini 1 tampilan "Draf Insentif" — link lama
+     #/gaji/guru diarahkan ke #/gaji/rekap supaya tak ada dua tab terpisah */
+  if (rute === 'gaji' && bagian === 'guru') {
+    bagian = 'rekap';
+    history.replaceState(null, '', location.pathname + '#/gaji/rekap');
+  }
   let page = ROUTES[rute] ? rute : 'dashboard';
   /* Rekap Saldo hanya untuk UPJ — sesi lain dipaksa ke Dashboard */
   if (page === 'rekap-saldo' && !peranUpj()) {
@@ -4892,8 +4898,24 @@ async function pageKreditur() {
    slip per orang (JPG + WhatsApp) & tanda tangan penerimaan
    ========================================================= */
 let GJ = { list: [], setelan: null, guru: [], jenis: [], akun: null, profil: null, batch: null, insList: [] };
-/* kanvas Rekap/Data Guru belum disimpan — pindah tab/filter membuang perubahan */
+/* kanvas Rekap/Data Guru belum disimpan — pindah tab/filter membuang perubahan.
+   Karena Rekap & Data Guru kini 1 halaman (Draf Insentif), kotoran dicatat per
+   kanvas supaya menyimpan salah satunya bisa memperingatkan kanvas satunya. */
 var GJ_KOTOR = false;   /* var — navigate() bisa dipanggil sebelum deklarasi ini dieksekusi */
+var GJ_KOTOR_INS = false, GJ_KOTOR_GRU = false;
+function gajiKotorReset() { GJ_KOTOR = false; GJ_KOTOR_INS = false; GJ_KOTOR_GRU = false; }
+/** true bila kanvas SATUNYA (bukan yang sedang disimpan) masih ada perubahan →
+ *  simpan akan me-render ulang halaman & membuang perubahannya */
+function gajiKanvasLainKotor(milik) {
+  return milik === 'ins' ? !!GJ_KOTOR_GRU : !!GJ_KOTOR_INS;
+}
+function gajiKonfirmasiBuangKanvasLain(milik) {
+  if (!gajiKanvasLainKotor(milik)) { return true; }
+  const lain = milik === 'ins' ? 'Data Guru & Karyawan' : 'Rekap Insentif';
+  return confirm('Kanvas ' + lain + ' masih ada perubahan belum disimpan.\n\n'
+    + 'Simpan halaman ini akan me-render ulang & membuang perubahannya.\n\n'
+    + 'Tetap simpan dan buang perubahan kanvas ' + lain + '?');
+}
 function gajiBolehPindah() {
   if (!GJ_KOTOR) { return true; }
   return confirm('Perubahan kanvas belum disimpan — pindah dan buang perubahan?');
@@ -6295,6 +6317,7 @@ function insBukaGrid(wrap, baris, onDirty, opt) {
   let seret = false;     // tombol utama ditahan → rentang mengikuti kursor
   let editing = false;
   let editR = -1, editC = -1;   // sel target saat editor terbuka — nilai disimpan ke sel ASAL, bukan ke sel yang diklik berikutnya
+  let klikUlang = false;        // klik ke-2 pada sel sama → buka editor (dihitung di mousedown, dieksekusi di click)
 
   wrap.classList.add('ins-scroll');
   wrap.tabIndex = 0;
@@ -6670,6 +6693,7 @@ function insBukaGrid(wrap, baris, onDirty, opt) {
   }
 
   dengar('mousedown', e => {
+    klikUlang = false;
     if (e.target === inp) { return; }            // biarkan kursor dipindah di dalam input yang sedang terbuka
     if (e.button) { return; }                    // hanya tombol utama — tengah/kanan tak menandai sel
     if (editing) { tutupEdit(true, false); }     // simpan dulu ke sel ASAL sebelum pindah seleksi
@@ -6686,10 +6710,24 @@ function insBukaGrid(wrap, baris, onDirty, opt) {
     }
     const r = Math.floor((my - headH) / INS_H_ROW);
     const c = kolomDariX(mx);
+    /* sel sama diklik lagi (tanpa seret) → langsung membuka editor: mengubah tulisan
+       sel teks cukup klik sekali untuk memilih lalu klik lagi / ketik / klik ganda.
+       Pembukaannya ditunda ke event click — bila dibuka langsung di sini, aksi fokus
+       bawaan peramban setelah mousedown memindahkan fokus ke wrap sehingga blur
+       langsung menutup editor sebelum sempat diketik. */
+    klikUlang = !e.shiftKey && !editing && !selAkhir && sel.r === r && sel.c === c;
     if (e.shiftKey && sel.r >= 0) { pilihRentang(r, c); }   // Shift+klik: perluas dari anchor
     else { pilih(r, c); }
     seret = true;
     wrap.focus();
+  });
+  /* buka editor untuk klik ke-2 pada sel yang sama — dijalankan setelah fokus bawaan peramban */
+  dengar('click', () => {
+    if (!klikUlang) { return; }
+    klikUlang = false;
+    if (editing || selAkhir) { return; }          // seret-klik membentuk rentang → jangan buka editor
+    const leaf = leaves[sel.c];
+    if (leaf && leaf.t !== 'no' && leaf.t !== 'calc') { mulaiEdit(); }
   });
   /* seret-klik: rentang diperluas mengikuti kursor (dibatasi baris data) */
   dengar('mousemove', e => {
@@ -6887,6 +6925,8 @@ function insBukaGrid(wrap, baris, onDirty, opt) {
     data: () => data,
     redraw: gambar,
     sel: () => sel,
+    /** status internal grid — dipakai uji otomatis (seleksi, ujung rentang, mode edit) */
+    info: () => ({ sel, selAkhir, editing, editR, editC }),
     rentang: rentang,
     pilih: (r, c) => { pilih(r, c); },
     perpanjang: (r, c) => { pilihRentang(r, c); },
@@ -6943,6 +6983,8 @@ function insBukaGrid(wrap, baris, onDirty, opt) {
     }
   };
   wrap.__grid = api;   // akses instan dari elemen wrap (mis. tes & pemakaian luar)
+  /* referensi API grid pada host — memudahkan uji otomatis & debugging (baca seleksi) */
+  wrap.__insApi = api;
   return api;
 }
 
@@ -7031,6 +7073,7 @@ async function insInitTab(f) {
   const setStatus = (teks) => { if (statusEl) { statusEl.textContent = teks; } };
   const tandaiKotor = () => {
     kotor = true;
+    GJ_KOTOR_INS = true;
     GJ_KOTOR = true;
     const hint = host.querySelector('.ins-kosong');
     if (hint) { hint.remove(); }
@@ -7046,7 +7089,8 @@ async function insInitTab(f) {
       let baris = (d.grid && Array.isArray(d.grid.baris)) ? d.grid.baris : [];
       let salinanDari = null;
       kotor = false;
-      GJ_KOTOR = false;
+      GJ_KOTOR_INS = false;
+      GJ_KOTOR = GJ_KOTOR_INS || GJ_KOTOR_GRU;
       if (!baris.length) {
         /* periode kosong → bawa baris periode sebelumnya sebagai draf (belum disimpan) */
         const prev = (GJ.insList || []).find(x => x.periode < p && (x.jumlah || 0) > 0);
@@ -7059,6 +7103,7 @@ async function insInitTab(f) {
               baris = barisPrev.map(b => ({ id: String(b.id || ''), nama: String(b.nama || ''), c: Object.assign({}, b.c || {}) }));
               salinanDari = prev.periode;
               kotor = true;
+              GJ_KOTOR_INS = true;
               GJ_KOTOR = true;
             }
           } catch (e) { /* periode sebelumnya gagal dimuat → biarkan kosong */ }
@@ -7132,10 +7177,12 @@ async function insInitTab(f) {
       const baris = grid.data().map(b => ({ id: String(b.id || ''), nama: String(b.nama || '').trim(), c: b.c || {} }))
         .filter(b => b.nama || Object.keys(b.c).length);
       const rekapKosong = !(GJ.insList || []).length;
+      if (!gajiKonfirmasiBuangKanvasLain('ins')) { return; }
       btnSimpan.disabled = true;
       try {
         const r = await API.post('/api/insentif', { periode, baris });
-        GJ_KOTOR = false;
+        GJ_KOTOR_INS = false;
+        GJ_KOTOR = GJ_KOTOR_INS || GJ_KOTOR_GRU;
         toast(r.pesan || 'Rekap insentif disimpan');
         await pageGaji();
         tawarLangkahBerikut('rekap', rekapKosong);
@@ -7568,6 +7615,7 @@ function guruInitTab(f, tampil, semuaGuru) {
   const setStatus = (teks) => { if (statusEl) { statusEl.textContent = teks; } };
   const tandaiKotor = () => {
     kotor = true;
+    GJ_KOTOR_GRU = true;
     GJ_KOTOR = true;
     const hint = host.querySelector('.ins-kosong');
     if (hint) { hint.remove(); }
@@ -7578,7 +7626,8 @@ function guruInitTab(f, tampil, semuaGuru) {
   host.innerHTML = '';
   grid = insBukaGrid(host, rows, tandaiKotor, { leaves: GRU_LEAVES, head: GRU_HEAD, pokokRange: [5, 10] });
   kotor = false;
-  GJ_KOTOR = false;
+  GJ_KOTOR_GRU = false;
+  GJ_KOTOR = GJ_KOTOR_INS || GJ_KOTOR_GRU;
   setStatus('Tersimpan');
   if (!rows.length) {
     const hint = document.createElement('div');
@@ -7601,10 +7650,13 @@ function guruInitTab(f, tampil, semuaGuru) {
       if (s.r < 0 || s.r >= baris.length) { return toast('Pilih baris yang akan dihapus dulu (klik sel pada baris tersebut)', 'error'); }
       const b = baris[s.r];
       if (b.id) {
-        if (!confirm(`Hapus data "${b.nama || ''}"?${kotor ? '\n\n⚠ Perubahan kanvas yang belum disimpan ikut terbuang.' : ''}\n\nRiwayat slip gaji yang sudah dibayar tetap tersimpan.`)) { return; }
+        const catatKanvas = gajiKanvasLainKotor('guru')
+          ? '\n\n⚠ Kanvas Rekap Insentif belum disimpan — perubahannya ikut terbuang.' : '';
+        if (!confirm(`Hapus data "${b.nama || ''}"?${kotor ? '\n\n⚠ Perubahan kanvas yang belum disimpan ikut terbuang.' : ''}${catatKanvas}\n\nRiwayat slip gaji yang sudah dibayar tetap tersimpan.`)) { return; }
         try {
           await API.del('/api/guru?id=' + encodeURIComponent(b.id));
-          GJ_KOTOR = false;
+          GJ_KOTOR_GRU = false;
+          GJ_KOTOR = GJ_KOTOR_INS || GJ_KOTOR_GRU;
           toast('Data guru dihapus');
           await pageGaji();
         } catch (e) { toast(e.message, 'error'); }
@@ -7658,10 +7710,12 @@ function guruInitTab(f, tampil, semuaGuru) {
       const tanpaNama = semua.filter(b => !String(b.nama || '').trim() && (b.id || Object.keys(b.c || {}).length)).length;
       if (!baris.length) { return toast('Belum ada baris dengan nama yang bisa disimpan', 'error'); }
       const guruKosong = !(GJ.guru || []).length;
+      if (!gajiKonfirmasiBuangKanvasLain('guru')) { return; }
       btnSimpan.disabled = true;
       try {
         const r = await API.post('/api/guru?act=baris', { baris });
-        GJ_KOTOR = false;
+        GJ_KOTOR_GRU = false;
+        GJ_KOTOR = GJ_KOTOR_INS || GJ_KOTOR_GRU;
         toast((r.pesan || 'Data guru disimpan') + (tanpaNama ? ' · ' + tanpaNama + ' baris tanpa nama dilewati' : ''));
         await pageGaji();
         tawarLangkahBerikut('guru', guruKosong);
@@ -7779,10 +7833,11 @@ function importGuru() {
 
 /* ---------- alur langkah gaji: tawarkan pindah ke langkah berikutnya saat langkah baru saja terisi pertama kali ---------- */
 function tawarLangkahBerikut(setelah, baruTerisi) {
-  /* urut sesuai alur: Rekap → Data Guru → Jenis Insentif → Pembayaran Gaji */
+  /* Rekap Insentif & Data Guru kini 1 tampilan (Draf Insentif) — 'guru' dianggap 'rekap' */
+  if (setelah === 'guru') { setelah = 'rekap'; }
+  /* urut sesuai alur: Draf Insentif → Jenis Insentif → Pembayaran Gaji */
   const langkah = [
-    { id: 'rekap', nama: 'Rekap Insentif', ada: () => (GJ.insList || []).length > 0 },
-    { id: 'guru', nama: 'Data Guru & Karyawan', ada: () => (GJ.guru || []).length > 0 },
+    { id: 'rekap', nama: 'Draf Insentif', ada: () => (GJ.insList || []).length > 0 || (GJ.guru || []).length > 0 },
     { id: 'insentif', nama: 'Jenis Insentif', ada: () => (GJ.jenis || []).length > 0 },
     { id: 'bayar', nama: 'Pembayaran Gaji', ada: () => true },
   ];
@@ -7791,7 +7846,7 @@ function tawarLangkahBerikut(setelah, baruTerisi) {
   /* lompati langkah berikutnya yang sudah terisi → tawarkan yang pertama masih kosong (atau Pembayaran Gaji bila semua terisi) */
   let next = null;
   for (let j = i + 1; j < langkah.length; j++) {
-    if (langkah[j].id === 'bayar') { next = (langkah[0].ada() && langkah[1].ada() && langkah[2].ada()) ? langkah[j] : null; break; }
+    if (langkah[j].id === 'bayar') { next = (langkah[0].ada() && langkah[1].ada()) ? langkah[j] : null; break; }
     if (!langkah[j].ada()) { next = langkah[j]; break; }
   }
   if (!next) { return; }
@@ -7855,10 +7910,11 @@ async function gajiPollCek() {
 
 /* ---------- halaman utama ---------- */
 async function pageGaji() {
-  GJ_KOTOR = false;
+  gajiKotorReset();
   const f = Object.assign({ q: '', detail: '', tab: 'rekap', kelompok: '', insPeriode: '' }, STATE.gaji);
-  /* tab mengikuti bagian hash (#/gaji/rekap|guru|insentif|bayar) — hash polos = Rekap Insentif */
-  f.tab = ['rekap', 'guru', 'insentif', 'bayar'].includes(STATE.sub) ? STATE.sub : 'rekap';
+  /* tab mengikuti bagian hash (#/gaji/rekap|insentif|bayar) — hash polos = Draf Insentif;
+     'guru' (link lama) sudah dinormalkan navigate() → 'rekap' = 1 tampilan gabungan */
+  f.tab = ['rekap', 'insentif', 'bayar'].includes(STATE.sub) ? STATE.sub : 'rekap';
   STATE.gaji = f;
   const qs = f.q ? '?q=' + encodeURIComponent(f.q) : '';
   const [gr, gj, akun, set, jns, det, ins] = await Promise.all([
@@ -8064,8 +8120,10 @@ async function pageGaji() {
 
   const cardGuru = `
     <div class="card no-print">
-      <div class="card-head"><h3>👥 Data Guru & Karyawan (${fKel ? tampil.length + ' dari ' + semuaGuru.length : semuaGuru.length})</h3>
-        <span class="muted">kanvas 52 kolom (No WA, Kelompok, Status + 49 kolom komponen gaji) — terisi otomatis saat Rekap disimpan; klik sel lalu ketik untuk mengedit (Ctrl+C/V salin–tempel rentang), lalu <strong>💾 Simpan</strong> (nama baru = tambah guru)</span></div>
+      <div class="card-head"><h3>👥 Data Guru &amp; Karyawan (${fKel ? tampil.length + ' dari ' + semuaGuru.length : semuaGuru.length})</h3>
+        <span class="muted">kanvas 52 kolom (No WA, Kelompok, Status + 49 kolom komponen gaji) — terisi otomatis saat Rekap disimpan; klik sel lalu ketik untuk mengedit (Ctrl+C/V salin–tempel rentang), lalu <strong>💾 Simpan</strong> (nama baru = tambah guru)</span>
+        <span class="grow"></span>
+        <button class="btn btn-sm no-print" id="gj-ke-rekap" title="Kembali ke kanvas Rekap Insentif di atas">⬆ Rekap Insentif</button></div>
       ${submenuKel}
       <div class="card-pad flex" style="gap:8px;flex-wrap:wrap;align-items:flex-end">
         <div class="field grow" style="min-width:200px"><label>Cari</label><input id="gj-cari" value="${esc(f.q)}" placeholder="nama / jabatan / no. WA" autocomplete="off"></div>
@@ -8087,7 +8145,9 @@ async function pageGaji() {
   const cardRekap = `
     <div class="card no-print">
       <div class="card-head"><h3>📋 Rekap Insentif Bulanan</h3>
-        <span class="muted">spreadsheet 49 kolom sesuai format PDF — import Excel / isi dari data guru, klik sel lalu ketik untuk mengedit (Tab/Enter pindah, Esc batal), sel abu-abu = hasil hitung otomatis; tandai rentang dgn seret / Shift+klik / Shift+panah → <strong>Ctrl+C</strong> salin, <strong>Ctrl+V</strong> tempel (Excel), <strong>Del</strong> hapus rentang; saat <strong>💾 Simpan</strong> data otomatis tersinkron ke Data Guru &amp; nama rincian jadi master Jenis Insentif</span></div>
+        <span class="muted">spreadsheet 49 kolom sesuai format PDF — import Excel / isi dari data guru, klik sel lalu ketik untuk mengedit (Tab/Enter pindah, Esc batal), sel abu-abu = hasil hitung otomatis; tandai rentang dgn seret / Shift+klik / Shift+panah → <strong>Ctrl+C</strong> salin, <strong>Ctrl+V</strong> tempel (Excel), <strong>Del</strong> hapus rentang; saat <strong>💾 Simpan</strong> data otomatis tersinkron ke Data Guru &amp; nama rincian jadi master Jenis Insentif</span>
+        <span class="grow"></span>
+        <button class="btn btn-sm no-print" id="gj-ke-guru" title="Lompat ke kanvas Data Guru &amp; Karyawan di bawah">⬇ Data Guru &amp; Karyawan</button></div>
       <div class="card-pad flex" style="gap:8px;flex-wrap:wrap;align-items:flex-end">
         <div class="field" style="min-width:150px"><label>Periode</label>
           <input type="month" id="gj-ins-periode" value="${esc(f.insPeriode || '')}"></div>
@@ -8104,14 +8164,14 @@ async function pageGaji() {
       <div id="gj-ins-host" class="ins-host"></div>
     </div>`;
 
-  /* sub-menu gaji — ALUR 3 LANGKAH berurutan: Rekap Insentif → Data Guru → Jenis Insentif (hanya bagian aktif dirender) */
+  /* sub-menu gaji — ALUR LANGKAH: Draf Insentif (Rekap Insentif + Data Guru dalam 1
+     tampilan) → Jenis Insentif (hanya bagian aktif dirender) */
   const langkahGaji = [
-    { id: 'rekap', ico: '📋', label: 'Rekap Insentif', n: (GJ.insList || []).length, done: (GJ.insList || []).length > 0,
-      teks: 'pilih bulan → <strong>📥 Import Excel</strong> 49 kolom (format PDF) atau <strong>👥 Isi dari Guru</strong> / <strong>＋ Baris</strong> → edit sel (Tab/Enter pindah, Esc batal) → <strong>💾 Simpan</strong> — saat disimpan data <strong>otomatis tersinkron ke Data Guru</strong> &amp; nama rincian otomatis jadi master Jenis Insentif' },
-    { id: 'guru', ico: '👥', label: 'Data Guru & Karyawan', n: GJ.guru.length, done: GJ.guru.length > 0,
-      teks: 'terisi <strong>otomatis saat Rekap disimpan</strong> — edit langsung di kanvas 52 kolom (pokok, tunjangan, insentif, potongan 1–3, No WA, Kelompok, Status) → <strong>💾 Simpan</strong>; nama baru = tambah guru' },
+    { id: 'rekap', ico: '📝', label: 'Draf Insentif', n: (GJ.insList || []).length,
+      done: (GJ.insList || []).length > 0 || GJ.guru.length > 0,
+      teks: 'pilih bulan → <strong>📥 Import Excel</strong> 49 kolom (format PDF) atau <strong>👥 Isi dari Guru</strong> / <strong>＋ Baris</strong> → edit sel (klik lalu ketik — sel teks bebas ditulis, Tab/Enter pindah, Esc batal) → <strong>💾 Simpan</strong>; di halaman yang sama terdapat kanvas <strong>👥 Data Guru &amp; Karyawan</strong> (52 kolom) yang juga bisa diedit &amp; disimpan — keduanya saling tersinkron dan nama rincian otomatis jadi master Jenis Insentif' },
     { id: 'insentif', ico: '🎯', label: 'Jenis Insentif', n: GJ.jenis.length, done: GJ.jenis.length > 0,
-      teks: 'nama rincian dari Rekap <strong>otomatis terbuat</strong> jadi master jenis — tinggal atur <strong>Akun Pemasukan</strong> per jenis (kas yang ditarik saat bayar)' },
+      teks: 'nama rincian dari Draf <strong>otomatis terbuat</strong> jadi master jenis — tinggal atur <strong>Akun Pemasukan</strong> per jenis (kas yang ditarik saat bayar)' },
   ];
   const tabDefs = [
     ...langkahGaji.map((l, i) => Object.assign({}, l, { step: i + 1 })),
@@ -8120,7 +8180,7 @@ async function pageGaji() {
   const tabsHtml = `<div class="tabs no-print" style="margin-top:14px">${tabDefs.map((t, i) => {
     const badge = t.step ? `<span class="tab-step${t.done ? ' ok' : ''}">${t.done ? '✓' : t.step}</span>` : '';
     const nx = tabDefs[i + 1];
-    const panah = t.step && nx && (nx.step === t.step + 1 || (nx.id === 'bayar' && t.step === 3)) ? '<span class="tab-arrow">→</span>' : '';
+    const panah = t.step && nx && (nx.step === t.step + 1 || (nx.id === 'bayar' && t.step === langkahGaji.length)) ? '<span class="tab-arrow">→</span>' : '';
     return `<button type="button" class="tab${f.tab === t.id ? ' on' : ''}" data-gj-tab="${t.id}">${badge}${t.ico} ${t.label} <span class="tab-n" style="opacity:.75">(${t.n})</span></button>${panah}`;
   }).join('')}</div>`;
 
@@ -8133,7 +8193,7 @@ async function pageGaji() {
     const kurang = cur.done ? '' : ' <em style="color:var(--gold);font-weight:700">— belum ada data</em>';
     return `
       <div class="gj-panduan no-print">
-        <span class="gj-panduan-step">Langkah ${idxLangkah + 1} / 3</span>
+        <span class="gj-panduan-step">Langkah ${idxLangkah + 1} / ${langkahGaji.length}</span>
         <span style="flex:1;min-width:260px"><strong>${cur.ico} ${cur.label}</strong> — ${cur.teks}${kurang}</span>
         <span class="gj-panduan-aksi">
           ${prev ? `<button type="button" class="btn btn-sm" data-gj-tab="${prev.id}">← ${prev.ico} ${prev.label}</button>` : ''}
@@ -8144,7 +8204,10 @@ async function pageGaji() {
       </div>`;
   })() : '';
 
-  const kartuAktif = f.tab === 'rekap' ? cardRekap : f.tab === 'insentif' ? cardInsentif : f.tab === 'guru' ? cardGuru : cardBayar;
+  /* Draf Insentif = 1 tampilan berisi DUA kanvas: Rekap Insentif (atas) +
+     Data Guru & Karyawan (bawah) — keduanya diinisialisasi bersamaan */
+  const kartuAktif = f.tab === 'rekap' ? cardRekap + cardGuru
+    : f.tab === 'insentif' ? cardInsentif : cardBayar;
   $('#content').innerHTML = stats + tabsHtml + panduanHtml + kartuAktif;
   $$('[data-gj-tab]').forEach(el => {
     el.onclick = () => {
@@ -8153,8 +8216,12 @@ async function pageGaji() {
       location.hash = '#/gaji/' + el.dataset.gjTab;
     };
   });
-  if (f.tab === 'rekap') { insInitTab(f); }
-  if (f.tab === 'guru') { guruInitTab(f, tampil, semuaGuru); }
+  if (f.tab === 'rekap') { insInitTab(f); guruInitTab(f, tampil, semuaGuru); }
+  /* lompat cepat antar kedua kanvas dalam 1 halaman */
+  const keGuru = $('#gj-ke-guru');
+  if (keGuru) { keGuru.onclick = () => { const h = document.getElementById('gj-guru-host'); if (h) { h.scrollIntoView({ block: 'start', behavior: 'smooth' }); } }; }
+  const keRekap = $('#gj-ke-rekap');
+  if (keRekap) { keRekap.onclick = () => { const h = document.getElementById('gj-ins-host'); if (h) { h.scrollIntoView({ block: 'start', behavior: 'smooth' }); } }; }
 
   const cari = () => {
     if (!gajiBolehPindah()) { return; }
