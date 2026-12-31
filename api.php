@@ -7954,6 +7954,22 @@ if ($p === 'laporan' && $method === 'GET') {
     if ($jenis !== '' && $jenis !== 'semua') {
         $rows = array_values(array_filter($rows, function ($t) use ($jenis) { return $t['jenis'] === $jenis; }));
     }
+    /* act=ringkas: HANYA total masuk/keluar periode — dipakai kartu "BKM Tahun Ini"
+       pada Entry Jurnal. Tanpa rincian kategori & daftar transaksi (63 KB → ±130 B)
+       dan tanpa pengurutan transaksi setahun yang jadi beban terberat endpoint ini. */
+    if ($act === 'ringkas') {
+        $masukR = 0.0; $keluarR = 0.0;
+        foreach ($rows as $tR) {
+            if (($tR['jenis'] ?? '') === 'masuk') { $masukR += (float)$tR['jumlah']; }
+            else { $keluarR += (float)$tR['jumlah']; }
+        }
+        out([
+            'periode' => ['dari' => $dari, 'sampai' => $sampai],
+            'ringkas' => ['masuk' => $masukR, 'keluar' => $keluarR,
+                          'selisih' => $masukR - $keluarR, 'jumlah_transaksi' => count($rows)],
+        ]);
+    }
+
     $km = kategori_map($db);
     $perKat = []; $masuk = 0.0; $keluar = 0.0;
     foreach ($rows as $t) {

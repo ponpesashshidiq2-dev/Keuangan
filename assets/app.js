@@ -376,6 +376,16 @@ $$('.nav-grup').forEach(b => {
 });
 navGrupMuat();
 
+/* Pemanasan referensi form Entry Jurnal —4 daftar (santri ±30 KB + kolom + akun +
+   kreditur) ditaruh di latar begitu ada niat: pointer/fokus menyentuh sidebar, atau tab
+   kembali terlihat setelah disembunyikan. Klik menu jadi tidak menunggu keempatnya. */
+const sbEl = $('#sidebar');
+if (sbEl) {
+  sbEl.addEventListener('pointerenter', jurnalRefsHangat, { passive: true });
+  sbEl.addEventListener('focusin', jurnalRefsHangat);
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden) jurnalRefsHangat(); });
+
 /* ---------------- Anak submenu halaman (level 2 di sidebar) ----------------
    Item anak (#/gaji/bayar dst.) hanya tampil saat halaman induknya aktif —
    klik = buka halaman induk + tampilan itu (hash membawa bagian, dibaca tiap
@@ -488,6 +498,7 @@ async function masukAplikasi() {
   }
   setAdminView();
   await loadHeader();
+  jurnalRefsHangat();   /* panaskan4 daftar form entry di latar — klik Entry Jurnal nanti tinggal menunggu3 request ringan */
   if (peranUpj()) {
     /* dashboard UPJ (bukan dashboard admin) — saldo sidebar diisi oleh pageUpjDashboard */
     $('#sidebarSaldo').textContent = '—';
@@ -950,6 +961,9 @@ let JHAPUS = { transfer: false, nota: false, ttd: false };
 /* cache referensi form jurnal (santri, kolom custom, akun, kreditur) — TTL 60 dtk,
    direset otomatis oleh API.post/put/del supaya data hasil simpan langsung terpakai */
 let JREF = { t: 0, santri: null, custom: null, akun: null, kred: null };
+/* janji permintaan referensi yang sedang berjalan — dipakai jurnalRefs() agar pemanasan
+   latar & klik menu tidak mengirim 4 daftar yang sama dua kali sekaligus */
+let JREF_JALAN = null;
 
 function akunDariTagihanJS(key, custom) {
   if (!key) return '';
@@ -1498,15 +1512,50 @@ function modalTandaTangan(onPakai) {
     ganti tab masuk↔keluar tidak menarik ulang 4 daftar statis tiap kali. */
 async function jurnalRefs() {
   if (JREF.santri && Date.now() - JREF.t < 60000) return JREF;
-  const [santri, custom, akun, kred] = await Promise.all([
-    API.get('/api/santri'),
-    API.get('/api/kolom-custom'),
-    API.get('/api/akun'),
-    /* daftar nama kreditur — utk datalist field Nama Kreditur (akun Hutang) */
-    API.get('/api/kreditur?act=daftar').then(r => (r && r.list) || []).catch(() => [])
-  ]);
-  JREF = { t: Date.now(), santri, custom, akun, kred };
-  return JREF;
+  if (JREF_JALAN) return JREF_JALAN;   /* sudah ada permintaan berjalan — jangan dobel */
+  JREF_JALAN = (async () => {
+    const [santri, custom, akun, kred] = await Promise.all([
+      API.get('/api/santri'),
+      API.get('/api/kolom-custom'),
+      API.get('/api/akun'),
+      /* daftar nama kreditur — utk datalist field Nama Kreditur (akun Hutang) */
+      API.get('/api/kreditur?act=daftar').then(r => (r && r.list) || []).catch(() => [])
+    ]);
+    JREF = { t: Date.now(), santri, custom, akun, kred };
+    return JREF;
+  })();
+  try { return await JREF_JALAN; } finally { JREF_JALAN = null; }
+}
+
+/** Panaskan referensi form Entry Jurnal DI LATAR supaya klik menu tidak menarik 4 daftar
+    (santri ±30 KB + kolom + akun + kreditur) tepat saat diklik — dengan pemanasan, halaman
+    hanya menunggu 3 request ringan. Dipanggil saat sesi admin masuk, saat pointer/fokus
+    menyentuh sidebar, dan saat tab kembali terlihat. Senyap bila gagal; sesi wali/UPJ
+    tidak punya halaman entry jurnal. */
+function jurnalRefsHangat() {
+  if (!SESI || SESI.peran === 'wali' || peranUpj()) return;
+  if (JREF.santri && Date.now() - JREF.t < 60000) return;
+  jurnalRefs().catch(() => { /* latar boleh gagal — kunjungan tetap menarik sendiri */ });
+}
+
+/* jumlah kas masuk tahun berjalan utk kartu "BKM Tahun Ini" — nilai terakhir disimpan
+   supaya render ulang menampilkan angka lama lebih dulu (tidak berkedip ke '…'), lalu
+   diperbarui di latar. Token mencegah jawaban tahun lama menimpa tahun baru. */
+let JLM = { thn: '', nilai: null };
+let JLM_TOK = 0;
+function jlmTeks(thn) { return (JLM.thn === thn && JLM.nilai !== null) ? JLM.nilai : '…'; }
+async function jlmIsi(thn) {
+  const tok = ++JLM_TOK;
+  try {
+    /* act=ringkas: hanya {ringkas} — ±130 B, bukan laporan penuh 63 KB */
+    const r = await API.get('/api/laporan?act=ringkas&dari=' + thn + '-01-01&sampai=' + thn + '-12-31');
+    if (tok !== JLM_TOK) return;                    /* sudah ada permintaan lebih baru */
+    const v = r && r.ringkas ? fmt(r.ringkas.masuk) : null;
+    if (v === null) return;                         /* gagal → nilai lama tetap dipakai */
+    JLM = { thn, nilai: v };
+    const el = $('#j-bkm-jml');
+    if (el) el.textContent = v;
+  } catch (e) { /* senyap — kartu lain sudah benar */ }
 }
 
 async function pageJurnal() {
@@ -1543,12 +1592,10 @@ async function pageJurnal() {
   /* Entry Jurnal tanpa mode edit cukup butuh ringkasan (act=stat) — daftar baris penuh
      (bisa sangat banyak) hanya diambil utk mode riwayat & saat membuka edit. */
   const perluDaftar = !hanyaEntry || !!JEDIT;
-  let [listR, statR, next, lapTahun, refs] = await Promise.all([
+  let [listR, statR, next, refs] = await Promise.all([
     perluDaftar ? API.get('/api/jurnal' + (qs.toString() ? '?' + qs : '')) : Promise.resolve(null),
     perluDaftar ? Promise.resolve(null) : API.get('/api/jurnal?act=stat' + (qs.toString() ? '&' + qs : '')),
     API.get('/api/jurnal?act=next&arah=' + f.arah + (sumber0 ? '&sumber=' + encodeURIComponent(sumber0) : '')),
-    /* total kas masuk tahun berjalan — utk kartu BKM Tahun Ini */
-    masuk ? API.get('/api/laporan?dari=' + thn + '-01-01&sampai=' + thn + '-12-31').catch(() => null) : Promise.resolve(null),
     jurnalRefs()
   ]);
   if (STATE.page !== 'jurnal' && STATE.page !== 'entry-jurnal') return;   /* halaman sudah berubah */
@@ -1571,7 +1618,7 @@ async function pageJurnal() {
       <div class="stat saldo"><div class="stat-ico">💰</div><div class="stat-label">Total Pemasukan</div><div class="stat-value" id="j-total-v" style="font-size:19px">${fmt(total)}</div><div class="stat-sub" id="j-jml">${jumlah} entry jurnal</div></div>
       <div class="stat"><div class="stat-ico">💵</div><div class="stat-label">Cas</div><div class="stat-value" id="j-cas-v" style="font-size:19px">${fmt(per.Cas)}</div></div>
       <div class="stat"><div class="stat-ico">🏦</div><div class="stat-label">Transfer Bank</div><div class="stat-value" id="j-trf-v" style="font-size:19px">${fmt(per.BRI + per.BSI + per.BPD)}</div><div class="stat-sub" id="j-trf-s">BRI ${fmt(per.BRI)} · BSI ${fmt(per.BSI)} · BPD ${fmt(per.BPD)}</div></div>
-      <div class="stat iuran"><div class="stat-ico">📒</div><div class="stat-label">BKM Tahun Ini</div><div class="stat-value" id="j-bkm-v">${(next.no_bkm || '').split('/').pop()}</div><div class="stat-sub" id="j-bkm-s">nomor berikutnya: ${esc(next.no_bkm || '-')}<br>jumlah kas masuk: <strong class="pos">${lapTahun && lapTahun.ringkas ? fmt(lapTahun.ringkas.masuk) : '-'}</strong></div></div>`
+      <div class="stat iuran"><div class="stat-ico">📒</div><div class="stat-label">BKM Tahun Ini</div><div class="stat-value" id="j-bkm-v">${(next.no_bkm || '').split('/').pop()}</div><div class="stat-sub" id="j-bkm-s">nomor berikutnya: ${esc(next.no_bkm || '-')}<br>jumlah kas masuk: <strong class="pos" id="j-bkm-jml">${jlmTeks(thn)}</strong></div></div>`
       : `
       <div class="stat saldo"><div class="stat-ico">💸</div><div class="stat-label">Total Pengeluaran</div><div class="stat-value" id="j-total-v" style="font-size:19px">${fmt(total)}</div><div class="stat-sub" id="j-jml">${jumlah} entry jurnal</div></div>
       <div class="stat"><div class="stat-ico">💵</div><div class="stat-label">Cas</div><div class="stat-value" id="j-cas-v" style="font-size:19px">${fmt(per.Cas)}</div></div>
@@ -1777,6 +1824,9 @@ async function pageJurnal() {
         </table>` : `<div class="empty"><div class="empty-ico">📒</div><p>Belum ada jurnal ${masuk ? 'pemasukan' : 'pengeluaran'} pada filter ini.</p></div>`}
       </div>
     </div>`}`;
+
+  /* jumlah kas masuk tahun berjalan menyusul DI LATAR (±130 B) — tidak menunda halaman */
+  if (masuk) jlmIsi(thn);
 
   /* --- aksi form --- */
   const bKwTerakhir = $('#j-kw-terakhir');
@@ -2651,10 +2701,9 @@ async function jurnalSegarkanRingkas() {
   qs.set('arah', arah0);
   const thn = String(f.tanggal || today()).slice(0, 4) || String(jamServer().getFullYear());
   try {
-    const [stR, next, lapTahun] = await Promise.all([
+    const [stR, next] = await Promise.all([
       API.get('/api/jurnal?act=stat' + (qs.toString() ? '&' + qs : '')),
-      API.get('/api/jurnal?act=next&arah=' + arah0),
-      masuk ? API.get('/api/laporan?dari=' + thn + '-01-01&sampai=' + thn + '-12-31').catch(() => null) : Promise.resolve(null)
+      API.get('/api/jurnal?act=next&arah=' + arah0)
     ]);
     if (tok !== JSEGERA) return;                          /* sudah ada penyegaran lebih baru */
     if (STATE.page !== 'entry-jurnal' || STATE.jurnal.arah !== arah0) return;   /* halaman sudah berubah */
@@ -2678,8 +2727,8 @@ async function jurnalSegarkanRingkas() {
       setTeks('j-bkm-v', no.split('/').pop());
       const sB = $('#j-bkm-s');
       if (sB) sB.innerHTML = 'nomor berikutnya: ' + esc(no || '-')
-        + '<br>jumlah kas masuk: <strong class="pos">'
-        + (lapTahun && lapTahun.ringkas ? fmt(lapTahun.ringkas.masuk) : '-') + '</strong>';
+        + '<br>jumlah kas masuk: <strong class="pos" id="j-bkm-jml">' + jlmTeks(thn) + '</strong>';
+      jlmIsi(thn);   /* angka tahun berjalan menyusul di latar — tidak menunda penyegaran kartu */
     } else {
       segarkanNoBkk();                                   /* No BKK + kartu BKK Tahun Ini (ikut seri sumber) */
     }
@@ -2986,9 +3035,10 @@ async function pageMutasi(kode, opt) {
   if (f.sampai) qs.set('sampai', f.sampai);
   if (f.jenis_transaksi && f.jenis_transaksi !== 'semua') qs.set('jenis_transaksi', f.jenis_transaksi);
   if (f.santri_id) qs.set('santri_id', f.santri_id);
-  /* kotak Cari ikut ke server — bila isinya menunjuk satu santri, saldo berjalan
-     (kolom Saldo, kartu Saldo, total, rekap) menyempit ke santri itu */
-  if (f.q) qs.set('q', f.q);
+  /* kotak Cari ikut ke server HANYA pada tab Mutasi — bila isinya menunjuk satu santri,
+     saldo berjalan (kolom Saldo, kartu Saldo, total) menyempit ke santri itu.
+     Tab Rekap Saldo per Santri murni filter di tempat tanpa refresh. */
+  if (diMutasi && f.q) qs.set('q', f.q);
 
   const [data, set, santri, pemb, akunP] = await Promise.all([
     API.get('/api/mutasi?' + qs),
@@ -3125,7 +3175,7 @@ async function pageMutasi(kode, opt) {
     </div>`) : ''}
 
     <div class="filters card card-pad mt">
-      <div class="field grow"><label>Cari</label><input id="m-q" value="${esc(f.q)}" placeholder="nama santri (Saldo ikut santri itu), No BKM/BKK, akun, atau keterangan…"></div>
+      <div class="field grow"><label>Cari</label><input id="m-q" value="${esc(f.q)}" placeholder="${diMutasi ? 'nama santri (Saldo ikut santri itu), No BKM/BKK, akun, atau keterangan…' : 'nama santri atau kelas…'}"></div>
       <div class="field"><label>Dari</label><input type="date" id="m-dari" value="${f.dari}"></div>
       <div class="field"><label>Sampai</label><input type="date" id="m-sampai" value="${f.sampai}"></div>
       <div class="field"><label>Jenis Transaksi</label><select id="m-fjenis">
@@ -3196,7 +3246,7 @@ async function pageMutasi(kode, opt) {
             <td class="num"><strong id="m-rft-awal">${fmt(data.saldo_awal)}</strong></td>
             <td class="num pos"><strong id="m-rft-masuk">${fmt(rekap.reduce((a, r) => a + r.masuk, 0))}</strong></td>
             <td class="num neg"><strong id="m-rft-keluar">${fmt(rekap.reduce((a, r) => a + r.keluar, 0))}</strong></td>
-            <td class="num"><strong>${fmt(data.saldo_akhir)}</strong></td>
+            <td class="num"><strong id="m-rft-saldo" class="${data.saldo_akhir < 0 ? 'neg' : ''}">${fmt(data.saldo_akhir)}</strong></td>
           </tr></tfoot>
         </table>` : `<div class="empty"><div class="empty-ico">${cfg.ico}</div><p>Belum ada mutasi per santri pada periode ini.</p></div>`}
       </div>
@@ -3296,18 +3346,25 @@ async function pageMutasi(kode, opt) {
         setTeks('m-ft-keluar', fmt(keluar));
         /* kartu Saldo & sel Saldo akhir sengaja tidak diubah — angka periode, bukan jumlah baris */
       } else {
-        let awal = 0, masuk = 0, keluar = 0;
+        let awal = 0, masuk = 0, keluar = 0, saldo = 0;
         vis.forEach(i => {
           const r = rekap[i]; if (!r) return;
-          awal  += Number(r.saldo_awal) || 0;
-          masuk += Number(r.masuk) || 0;
-          keluar+= Number(r.keluar) || 0;
+          awal   += Number(r.saldo_awal) || 0;
+          masuk  += Number(r.masuk) || 0;
+          keluar += Number(r.keluar) || 0;
+          saldo  += Number(r.saldo) || 0;
         });
         setTeks('m-rjudul', '(' + vis.length + ')');
         setTeks('m-rft-jml', 'Total ' + vis.length + ' santri');
-        setTeks('m-rft-awal', fmt(awal));
+        setTeks('m-rft-awal', fmt(q ? awal : data.saldo_awal));
         setTeks('m-rft-masuk', fmt(masuk));
         setTeks('m-rft-keluar', fmt(keluar));
+        const elRSaldo = document.getElementById('m-rft-saldo');
+        if (elRSaldo) {
+          const totS = q ? saldo : (Number(data.saldo_akhir) || 0);
+          elRSaldo.textContent = fmt(totS);
+          elRSaldo.classList.toggle('neg', totS < 0);
+        }
       }
     }
   });
@@ -3318,11 +3375,12 @@ async function pageMutasi(kode, opt) {
     });
     return pageMutasi(kode);
   };
-  /* saringan kotak Cari berjalan di tempat (tanpa render) — tapi saldonya kini
-     dihitung server utk santri yang sedang dicari, jadi setelah jeda ketikan halaman
-     diambil ulang. Fokus & kursor dipulihkan supaya mengetik tidak terputus. */
+  /* saringan kotak Cari berjalan di tempat (tanpa render) — khusus tab Mutasi,
+     saldonya dihitung server utk santri yang sedang dicari, jadi setelah jeda ketikan
+     halaman diambil ulang. Fokus & kursor dipulihkan supaya mengetik tidak terputus.
+     Tab Rekap Saldo per Santri murni filter di tempat tanpa refresh. */
   const mq = $('#m-q');
-  if (mq) {
+  if (mq && diMutasi) {
     const saringLama = mq.oninput;
     let tungguCari = null;
     mq.oninput = () => {
@@ -4345,7 +4403,7 @@ async function pageRekapSaldoUpj() {
   const c = $('#content');
   c.innerHTML = `<div class="empty"><div class="empty-ico">⏳</div><p>Memuat data…</p></div>`;
 
-  const f = Object.assign({ akun: 'us', dari: '', sampai: '' }, STATE.rekapSaldo);
+  const f = Object.assign({ akun: 'us', dari: '', sampai: '', q: '' }, STATE.rekapSaldo);
   /* akun mengikuti bagian hash (#/rekap-saldo/us|tab|lain) — hash polos = Uang Saku */
   f.akun = (STATE.sub && MUTASI_CFG[STATE.sub]) ? STATE.sub : 'us';
   if (!MUTASI_CFG[f.akun]) f.akun = 'us';
@@ -4401,6 +4459,7 @@ async function pageRekapSaldoUpj() {
       <td class="num"><strong class="${r.saldo < 0 ? 'neg' : ''}">${fmt(r.saldo)}</strong></td>
     </tr>`;
 
+  cariSebelum('rs-q');
   c.innerHTML = `
     <div class="print-head">
       <h2>${esc(set.nama_pesantren)}</h2>
@@ -4413,7 +4472,7 @@ async function pageRekapSaldoUpj() {
       <div class="stat saldo"><div class="stat-ico">🏦</div><div class="stat-label">Saldo Riil 3 Akun</div><div class="stat-value ${riil < 0 ? 'neg' : ''}" style="font-size:19px">${fmt(riil)}</div><div class="stat-sub">sinkron dengan jurnal pengurus (akun admin)</div></div>
       <div class="stat masuk"><div class="stat-ico">⬆️</div><div class="stat-label">Total Masuk</div><div class="stat-value" style="font-size:19px">${fmt(totMasuk)}</div><div class="stat-sub">${pot.length} akun kas khusus</div></div>
       <div class="stat keluar"><div class="stat-ico">⬇️</div><div class="stat-label">Total Keluar</div><div class="stat-value" style="font-size:19px">${fmt(totKeluar)}</div><div class="stat-sub">${pot.length} akun kas khusus</div></div>
-      <div class="stat iuran"><div class="stat-ico">📒</div><div class="stat-label">Jumlah Santri</div><div class="stat-value">${rekap.length}</div><div class="stat-sub">rekap ${esc(cfg.akun)} pada filter ini</div></div>
+      <div class="stat iuran"><div class="stat-ico">📒</div><div class="stat-label">Jumlah Santri</div><div class="stat-value" id="rs-jumlah-v">${rekap.length}</div><div class="stat-sub">rekap ${esc(cfg.akun)} pada filter ini</div></div>
     </div>
 
     <div class="card no-print mt">
@@ -4432,44 +4491,86 @@ async function pageRekapSaldoUpj() {
     </div>
 
     <div class="card no-print mt">
-      <div class="card-head"><h3>🧾 Rekap Saldo per Santri — ${esc(cfg.akun)}</h3>
+      <div class="card-head"><h3>🧾 Rekap Saldo per Santri — ${esc(cfg.akun)} <span id="rs-rjudul">(${rekap.length})</span></h3>
         <span class="muted">saldo berjalan tiap santri pada periode ${periodeTxt}</span></div>
       <div class="card-pad" style="padding-bottom:0">
         <div class="flex" style="flex-wrap:wrap;gap:10px;align-items:flex-end">
+          <div class="field grow"><label>Cari</label><input id="rs-q" value="${esc(f.q)}" placeholder="nama santri atau kelas…" autocomplete="off"></div>
           <div class="field"><label>Dari</label><input type="date" id="rs-dari" value="${f.dari}"></div>
           <div class="field"><label>Sampai</label><input type="date" id="rs-sampai" value="${f.sampai}"></div>
+          <button class="btn" id="rs-reset">Reset</button>
           <button class="btn" id="rs-csv">⬇ CSV</button>
           <button class="btn" id="rs-cetak" title="Cetak rekap saldo + saldo per akun (PDF lewat print dialog)">🖨️ Cetak</button>
         </div>
       </div>
-      <div class="table-wrap"><table>
-        ${rekap.length ? `
+      <div class="table-wrap">${rekap.length ? `<table id="rs-tbl">
         <thead><tr><th class="num">#</th><th>Nama Santri</th><th>Kelas</th><th class="num">Saldo Awal</th><th class="num">Masuk</th><th class="num">Keluar</th><th class="num">Saldo Akhir</th></tr></thead>
         <tbody>${rekap.map(barisRekap).join('')}</tbody>
         <tfoot><tr style="background:var(--surface-2)">
-          <td colspan="3"><strong>Total ${rekap.length} santri</strong></td>
-          <td class="num"><strong>${fmt(mut.saldo_awal)}</strong></td>
-          <td class="num pos"><strong>${fmt(rekap.reduce((a, r) => a + (Number(r.masuk) || 0), 0))}</strong></td>
-          <td class="num neg"><strong>${fmt(rekap.reduce((a, r) => a + (Number(r.keluar) || 0), 0))}</strong></td>
-          <td class="num"><strong class="${mut.saldo_akhir < 0 ? 'neg' : ''}">${fmt(mut.saldo_akhir)}</strong></td>
-        </tr></tfoot>` : `
+          <td colspan="3"><strong id="rs-rft-jml">Total ${rekap.length} santri</strong></td>
+          <td class="num"><strong id="rs-rft-awal">${fmt(mut.saldo_awal)}</strong></td>
+          <td class="num pos"><strong id="rs-rft-masuk">${fmt(rekap.reduce((a, r) => a + (Number(r.masuk) || 0), 0))}</strong></td>
+          <td class="num neg"><strong id="rs-rft-keluar">${fmt(rekap.reduce((a, r) => a + (Number(r.keluar) || 0), 0))}</strong></td>
+          <td class="num"><strong id="rs-rft-saldo" class="${mut.saldo_akhir < 0 ? 'neg' : ''}">${fmt(mut.saldo_akhir)}</strong></td>
+        </tr></tfoot>
+      </table>` : `<table>
         <thead><tr><th>#</th><th>Nama Santri</th><th>Kelas</th><th class="num">Saldo Awal</th><th class="num">Masuk</th><th class="num">Keluar</th><th class="num">Saldo Akhir</th></tr></thead>
-        <tbody><tr><td colspan="7" class="muted" style="text-align:center;padding:24px">Belum ada mutasi ${esc(cfg.akun)} pada filter ini.</td></tr></tbody>`}
-      </table></div>
+        <tbody><tr><td colspan="7" class="muted" style="text-align:center;padding:24px">Belum ada mutasi ${esc(cfg.akun)} pada filter ini.</td></tr></tbody>
+      </table>`}</div>
     </div>`;
+
+  /* --- filter cari: menyaring baris di tempat tanpa refresh --- */
+  pasangFilterTabel('rs-q', {
+    ambil: () => STATE.rekapSaldo,
+    tabel: '#rs-tbl',
+    nomor: true,
+    kata: true,
+    hitung: (vis, q) => {
+      let awal = 0, masuk = 0, keluar = 0, saldo = 0;
+      vis.forEach(i => {
+        const r = rekap[i]; if (!r) return;
+        awal   += Number(r.saldo_awal) || 0;
+        masuk  += Number(r.masuk) || 0;
+        keluar += Number(r.keluar) || 0;
+        saldo  += Number(r.saldo) || 0;
+      });
+      setTeks('rs-jumlah-v', String(vis.length));
+      setTeks('rs-rjudul', '(' + vis.length + ')');
+      setTeks('rs-rft-jml', 'Total ' + vis.length + ' santri');
+      setTeks('rs-rft-awal', fmt(q ? awal : mut.saldo_awal));
+      setTeks('rs-rft-masuk', fmt(masuk));
+      setTeks('rs-rft-keluar', fmt(keluar));
+      const elS = document.getElementById('rs-rft-saldo');
+      if (elS) {
+        const totS = q ? saldo : (Number(mut.saldo_akhir) || 0);
+        elS.textContent = fmt(totS);
+        elS.classList.toggle('neg', totS < 0);
+      }
+    }
+  });
 
   /* --- filter tanggal --- */
   const applyFilter = () => {
-    STATE.rekapSaldo = Object.assign({}, STATE.rekapSaldo, { dari: $('#rs-dari').value, sampai: $('#rs-sampai').value });
+    STATE.rekapSaldo = Object.assign({}, STATE.rekapSaldo, {
+      dari: $('#rs-dari').value, sampai: $('#rs-sampai').value, q: $('#rs-q').value.trim()
+    });
     pageRekapSaldoUpj();
   };
   ['rs-dari', 'rs-sampai'].forEach(id => $('#' + id).onchange = applyFilter);
+  $('#rs-reset').onclick = () => {
+    const perluMuat = !!(f.dari || f.sampai);
+    STATE.rekapSaldo = { akun: f.akun, dari: '', sampai: '', q: '' };
+    if (perluMuat) { pageRekapSaldoUpj(); return; }
+    const elQ = $('#rs-q');
+    if (elQ) { elQ.value = ''; if (elQ.oninput) elQ.oninput(); elQ.focus(); }
+  };
 
   /* --- cetak --- */
   $('#rs-cetak').onclick = () => window.print();
 
   /* --- CSV --- */
   $('#rs-csv').onclick = () => {
+    const visR = indeksTerlihat('#rs-tbl') || rekap.map((_, i) => i);
     downloadCsv(`rekap-saldo-kas-khusus-${today()}.csv`, [
       ['REKAP SALDO KAS KHUSUS', periodeTxt],
       ['Saldo Riil 3 Akun', riil, 'Total Masuk', totMasuk, 'Total Keluar', totKeluar],
@@ -4479,7 +4580,7 @@ async function pageRekapSaldoUpj() {
       [], [`REKAP SALDO PER SANTRI — ${cfg.akun.toUpperCase()}`],
       ['Saldo Awal', mut.saldo_awal, 'Total Masuk', mut.total_masuk, 'Total Keluar', mut.total_keluar, 'Saldo Akhir', mut.saldo_akhir],
       [], ['No', 'Nama Santri', 'Kelas', 'Saldo Awal', 'Masuk', 'Keluar', 'Saldo Akhir'],
-      ...rekap.map((r, i) => [i + 1, r.nama, r.kelas || '-', r.saldo_awal, r.masuk, r.keluar, r.saldo])
+      ...visR.map((i, n) => { const r = rekap[i]; return [n + 1, r.nama, r.kelas || '-', r.saldo_awal, r.masuk, r.keluar, r.saldo]; })
     ]);
   };
 }
