@@ -6321,19 +6321,21 @@ function insBukaGrid(wrap, baris, onDirty, opt) {
     while (data.length <= r) { data.push({ nama: '', c: {} }); }
   }
 
-  /** gambar 1 sel header pada konteks cc; x = posisi kiri sel (tanpa geser) */
+  /** gambar 1 sel header pada konteks cc; x = posisi kiri sel (tanpa geser)
+   *  — gaya sama dgn Excel: biru pekat + teks putih tebal (kolom identitas &
+   *  kolom beku No/Nama lebih gelap, gaji pokok & tunjangan biru lebih muda) */
   function gambarSelHeader(cc, hd, x) {
     const w = xOf[hd.c1] + leaves[hd.c1].w - xOf[hd.c0];
     const y = hd.r0 * INS_H_HEAD, h = (hd.r1 - hd.r0 + 1) * INS_H_HEAD;
     cc.fillStyle = (hd.lines[0] === 'No' || hd.lines[0] === 'Nama' || hd.lines[0] === 'Musrif/fah'
-      || (hd.r0 === 0 && hd.r1 === 3)) ? '#e8eef6' : '#f1f5f9';
-    if (hd.c0 >= pokokRange[0] && hd.c1 <= pokokRange[1]) { cc.fillStyle = '#eef2f8'; }
+      || (hd.r0 === 0 && hd.r1 === 3)) ? '#0d47a1' : '#1565c0';
+    if (hd.c0 >= pokokRange[0] && hd.c1 <= pokokRange[1]) { cc.fillStyle = '#1976d2'; }
     cc.fillRect(x, y, w, h);
-    cc.strokeStyle = '#94a3b8';
+    cc.strokeStyle = '#0d47a1';
     cc.lineWidth = 1;
     cc.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1);
-    cc.fillStyle = '#0f172a';
-    cc.font = '600 9.5px Arial';
+    cc.fillStyle = '#ffffff';
+    cc.font = '700 9.5px Arial';
     cc.textAlign = 'center';
     cc.textBaseline = 'middle';
     const cy = y + h / 2;
@@ -6378,13 +6380,15 @@ function insBukaGrid(wrap, baris, onDirty, opt) {
     cc.textBaseline = 'middle';
     for (let r = 0; r < nTampil; r++) {
       const y = headH + r * INS_H_ROW;
+      const zebra = r % 2 === 1;                       /* baris ganjil genap bergantian */
       if (r >= data.length) { cc.fillStyle = '#fcfcfd'; cc.fillRect(0, y, lebar, INS_H_ROW); }
+      else if (zebra) { cc.fillStyle = '#f5f9ff'; cc.fillRect(0, y, lebar, INS_H_ROW); }
       const b = data[r];
       for (let c = 0; c < nC && c < batas; c++) {
         const leaf = leaves[c];
         const x = xOf[c], w = leaf.w;
-        if (leaf.t === 'calc') { cc.fillStyle = '#f8fafc'; cc.fillRect(x, y, w, INS_H_ROW); }
-        else if (leaf.t === 'no') { cc.fillStyle = '#f8fafc'; cc.fillRect(x, y, w, INS_H_ROW); }
+        if (leaf.t === 'calc') { cc.fillStyle = '#e6f0fc'; cc.fillRect(x, y, w, INS_H_ROW); }   /* hasil hitung otomatis */
+        else if (leaf.t === 'no') { cc.fillStyle = '#e9eff8'; cc.fillRect(x, y, w, INS_H_ROW); } /* kolom No */
         const teks = r < data.length ? insSelTeks(leaf, b, r) : (leaf.t === 'no' ? String(r + 1) : '');
         if (!teks) { continue; }
         if (leaf.t === 'text') {
@@ -6412,6 +6416,7 @@ function insBukaGrid(wrap, baris, onDirty, opt) {
     cc.strokeStyle = '#94a3b8';
     cc.lineWidth = 1;
     cc.strokeRect(0.5, 0.5, lebar - 1, H - 1);
+    cc.strokeStyle = '#0d47a1';                 /* pemisah kepala biru — bawah strip header */
     cc.beginPath();
     cc.moveTo(0, headH + 0.5);
     cc.lineTo(lebar, headH + 0.5);
@@ -6488,7 +6493,7 @@ function insBukaGrid(wrap, baris, onDirty, opt) {
     head.forEach(hd => { if (hd.c1 < nC && hd.c0 >= freezeN) { gambarSelHeader(ctxK, hd, xOf[hd.c0] - s); } });
     for (let i = freezeN + 1; i <= nC; i++) {
       const x = (i < nC ? xOf[i] : totalW) - s;
-      ctxK.strokeStyle = '#cbd5e1';
+      ctxK.strokeStyle = '#0d47a1';
       ctxK.lineWidth = 1;
       ctxK.beginPath();
       ctxK.moveTo(x + 0.5, 0);
@@ -6497,7 +6502,7 @@ function insBukaGrid(wrap, baris, onDirty, opt) {
     }
     head.forEach(hd => { if (hd.c1 < nC && hd.c0 < freezeN) { gambarSelHeader(ctxK, hd, xOf[hd.c0]); } });
     for (let i = 0; i < freezeN; i++) {
-      ctxK.strokeStyle = '#cbd5e1';
+      ctxK.strokeStyle = '#0d47a1';
       ctxK.lineWidth = 1;
       ctxK.beginPath();
       ctxK.moveTo(xOf[i] + 0.5, 0);
@@ -6511,13 +6516,13 @@ function insBukaGrid(wrap, baris, onDirty, opt) {
       g.addColorStop(1, 'rgba(15,23,42,0.13)');
       ctxK.fillStyle = g;
       ctxK.fillRect(freezeW - 7, 0, 7, headH);
-      ctxK.fillStyle = '#94a3b8';
+      ctxK.fillStyle = '#0d47a1';
       ctxK.fillRect(freezeW - 1.5, 0, 1.5, headH);
     }
     /* garis atas, kiri (tepi strip saat gulir) & kanan konten; garis pemisah
        header–baris TIDAK digambar di sini (di luar tinggi kanvas) — kanvas
        utama sudah menggambar di y=headH */
-    ctxK.strokeStyle = '#94a3b8';
+    ctxK.strokeStyle = '#0d47a1';
     ctxK.lineWidth = 1;
     ctxK.beginPath();
     ctxK.moveTo(0, 0.5);
@@ -6972,19 +6977,19 @@ async function cetakGrid(leaves, head, baris, judul, info, toastTeks) {
 <title>${esc(judul)}</title>
 <style>
 @page { size: 330mm 215mm; margin: 0.3cm; }
-html, body { margin:0; padding:0; background:#fff; }
+html, body { margin:0; padding:0; background:#fff; -webkit-print-color-adjust:exact; print-color-adjust:exact; }
 body { font-family: Arial, Helvetica, sans-serif; font-size:6.5pt; color:#0f172a; }
 .print-head { text-align:center; margin-bottom:4px; }
 .print-head h2 { margin:0; font-size:12pt; }
 .print-head p { margin:1px 0; font-size:7.5pt; }
 table { width:100%; border-collapse:collapse; table-layout:fixed; }
 th, td { border:0.5pt solid #64748b; padding:1.5px 2px; font-size:6pt; vertical-align:middle; }
-thead th { background:#eef2f7 !important; font-weight:700; text-align:center; }
+thead th { background:#1565c0 !important; color:#fff; font-weight:700; text-align:center; }
 td.num { text-align:right; white-space:nowrap; font-variant-numeric:tabular-nums; }
 td.mid { text-align:center; }
 td.txt { text-align:left; white-space:normal; word-break:break-word; }
 .muted { color:#94a3b8; }
-tbody tr:nth-child(even) td { background:#fafafa; }
+tbody tr:nth-child(even) td { background:#f5f9ff; }
 </style></head><body>
 <div class="print-head">
   <h2>${esc(set.nama_pesantren || '')}</h2>
