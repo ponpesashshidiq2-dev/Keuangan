@@ -4209,6 +4209,7 @@ async function pageKaskusKeluar(opt) {
       <div class="field"><label>Dari</label><input type="date" id="kkj-dari" value="${f.dari}"></div>
       <div class="field"><label>Sampai</label><input type="date" id="kkj-sampai" value="${f.sampai}"></div>
       <button class="btn" id="kkj-filter-reset">Reset</button>
+      <button class="btn" id="kkj-xlsx">⬇ Excel</button>
       <button class="btn" id="kkj-csv">⬇ CSV</button>
       <button class="btn" onclick="window.print()">🖨️ Cetak</button>
     </div>
@@ -4393,6 +4394,14 @@ async function pageKaskusKeluar(opt) {
         j.jenis_transaksi || '', j.nominal, j.keterangan || '']; })
     ]);
   };
+  /* --- unduh Excel JURNAL (kolom Tanggal · No Nota · Keterangan (Lengkap) · Jumlah ·
+     Saldo Berjalan) — urut kronologis, hanya baris yang tampil di tabel (sama dgn CSV);
+     Saldo Berjalan dihitung server atas seluruh baris ≤ Sampai jadi tetap benar walau
+     filter Dari/Cari menyembunyikan baris --- */
+  $('#kkj-xlsx').onclick = () => exportKaskusKeluarExcel(
+    (indeksTerlihat('#kkj-tbl') || riw.map((_, i) => i)).map(i => riw[i]),
+    { periodeTxt, saldo, awalUpj }
+  );
 
   /* --- hapus transaksi --- */
   $$('[data-kkdel]').forEach(b => b.onclick = async () => {
@@ -4407,6 +4416,100 @@ async function pageKaskusKeluar(opt) {
     try { await API.del(url); toast('Transaksi dihapus'); pageKaskusKeluar(); }
     catch (e) { toast(e.message, 'error'); }
   });
+}
+
+/* =========================================================
+   UNDUH EXCEL JURNAL KAS KELUAR (UPJ)
+   Kolom: Tanggal · No Nota · Keterangan (Lengkap) · Jumlah · Saldo Berjalan.
+   Baris kronologis (lama → baru); Saldo Berjalan = saldo awal tahun (carry
+   31 Des tahun lalu) + mutasi s/d baris itu → angka baris terakhir = kartu
+   Saldo Pengeluaran. Nilai diambil dari `saldo_berjalan` hasil server (dihitung
+   atas seluruh baris ≤ Sampai), jadi filter Dari/Cari tak merusak angkanya.
+   ========================================================= */
+function exportKaskusKeluarExcel(baris, info) {
+  const rows = Array.isArray(baris) ? baris.slice() : [];
+  if (!rows.length) { toast('Belum ada transaksi untuk diekspor', 'error'); return; }
+  /* tabel di layar disusun terbaru dulu → dibalik jadi kronologis naik */
+  rows.reverse();
+
+  /* Keterangan (Lengkap) = penerima • keterangan • akun ← sumber dana
+     (baris tarik tunai kas admin: akun + ket_upj, tanpa sumber dana) */
+  const ketLengkap = (j) => {
+    const bagian = [];
+    const penerima = String(j.dibayarkan || j.nama || '').trim();
+    if (penerima) bagian.push(penerima);
+    const ket = String(j.keterangan || '').trim();
+    if (ket) bagian.push(ket);
+    const akun = String(j.akun || '').trim();
+    const sumber = j.tipe === 'setor-admin' ? '' : String(j.sumber_dana || '').trim();
+    if (akun || sumber) bagian.push(akun + (sumber ? ' ← ' + sumber : ''));
+    return bagian.join(' • ');
+  };
+
+  /* Saldo Berjalan per baris (nilai server bila ada; fallback hitung sendiri) */
+  let jalan = Number(info && info.awalUpj) || 0;
+  const sbl = rows.map(j => {
+    jalan += (j.tipe === 'setor-admin' ? 1 : -1) * (Number(j.nominal) || 0);
+    const v = j.saldo_berjalan;
+    return (v === null || v === undefined) ? jalan : (Number(v) || 0);
+  });
+
+  const nC = 5;
+  const aoa = [], sty = [];
+  const tambah = (isi, gaya) => { aoa.push(isi); sty.push(gaya); };
+
+  const rJudul = new Array(nC).fill('');
+  rJudul[0] = 'JURNAL KAS KELUAR (UPJ) — ' + ((info && info.periodeTxt) || 'Seluruh periode');
+  const rInfo = new Array(nC).fill('');
+  rInfo[0] = rows.length + ' transaksi · Saldo Pengeluaran ' + fmt((info && info.saldo) || 0)
+    + ' · Saldo awal tahun ' + fmt((info && info.awalUpj) || 0) + ' · Diunduh ' + tglLabel(today());
+  tambah(rJudul, new Array(nC).fill(XLS_S.JUDUL));
+  tambah(rInfo, new Array(nC).fill(XLS_S.INFO));
+  tambah(new Array(nC).fill(''), new Array(nC).fill(0));          /* pemisah tipis */
+  tambah(['Tanggal', 'No Nota', 'Keterangan (Lengkap)', 'Jumlah', 'Saldo Berjalan'],
+    new Array(nC).fill(XLS_S.HEAD));
+
+  rows.forEach((j, i) => {
+    const z = i % 2 === 1;
+    tambah([
+      tglLabel(j.tanggal),
+      String(j.no_bkk || ''),
+      ketLengkap(j),
+      Number(j.nominal) || 0,
+      sbl[i]
+    ], [
+      z ? XLS_S.TEKS_Z : XLS_S.TEKS,       /* Tanggal */
+      z ? XLS_S.NO_Z : XLS_S.NO,           /* No Nota */
+      z ? XLS_S.TEKS_Z : XLS_S.TEKS,       /* Keterangan (Lengkap) */
+      z ? XLS_S.ANGKA_Z : XLS_S.ANGKA,     /* Jumlah */
+      z ? XLS_S.ANGKA_Z : XLS_S.ANGKA      /* Saldo Berjalan */
+    ]);
+  });
+
+  /* baris TOTAL: jumlah Jumlah + saldo berjalan baris terakhir */
+  const totJml = rows.reduce((a, j) => a + (Number(j.nominal) || 0), 0);
+  tambah(['TOTAL (' + rows.length + ' transaksi)', '', '', totJml, sbl[sbl.length - 1]],
+    [XLS_S.TOT_TEKS, XLS_S.TOT_TEKS, XLS_S.TOT_TEKS, XLS_S.TOT_ANGKA, XLS_S.TOT_ANGKA]);
+
+  const merges = [
+    { s: { r: 0, c: 0 }, e: { r: 0, c: nC - 1 } },                        /* judul */
+    { s: { r: 1, c: 0 }, e: { r: 1, c: nC - 1 } },                        /* info */
+    { s: { r: aoa.length - 1, c: 0 }, e: { r: aoa.length - 1, c: 2 } }    /* label TOTAL */
+  ];
+  const rowH = { 0: 26, 1: 14, 2: 6, 3: 18 };
+  const cols = [12, 14, 70, 16, 18];
+
+  const namaFile = `jurnal-kas-keluar-${today()}.xlsx`;
+  try {
+    xlsxUnduh(namaFile, [{
+      nama: namaSheetExcel('Jurnal Kas Keluar', new Set()),
+      xml: xlsxSheetXml({ aoa, sty, nC, cols, rowH, merges })
+    }], 'Jurnal Kas Keluar UPJ');
+    toast(`Excel diunduh: ${namaFile} (${rows.length} baris)`);
+  } catch (e) {
+    console.error(e);
+    toast('Gagal membuat file Excel: ' + (e && e.message ? e.message : e), 'error');
+  }
 }
 
 /* =========================================================

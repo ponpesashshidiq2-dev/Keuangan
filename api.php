@@ -6296,7 +6296,11 @@ if ($p === 'saldo-akun') {
  * GET  p=kaskus-keluar&dari=&sampai=&q=
  *      → {saldo_pengeluaran, saldo_awal_upj, saldo_kas_khusus, pot[], riwayat[], total_keluar, jumlah, akun_keluar[], kas_khusus[]}
  *      saldo_pengeluaran = SALDO PER AKHIR PERIODE (carry + mutasi s/d `sampai`);
- *      `dari` hanya menyaring riwayat/tabel & total_keluar, `q` hanya tabel
+ *      `dari` hanya menyaring riwayat/tabel & total_keluar, `q` hanya tabel;
+ *      tiap baris riwayat memuat `saldo_berjalan` = saldo awal tahun (carry) +
+ *      mutasi s/d baris itu — dihitung atas SELURUH baris ≤ `sampai` sehingga
+ *      tetap benar walau filter `dari`/`q` menyembunyikan baris (dipakai kolom
+ *      Saldo Berjalan pada unduhan Excel Jurnal UPJ)
  * POST p=kaskus-keluar&act=tarik-tunai {tanggal, nominal, keterangan, sumber}
  *      → jurnal kas keluar (akun "Tarik Tunai Kas Khusus", jenis Cas = kas/cash admin)
  *        ditandai pencatat=upj — transaksi ikut tercatat di Jurnal Kas admin
@@ -6384,8 +6388,32 @@ if ($p === 'kaskus-keluar') {
                  ? (float)($db['saldo_awal_tahun']['upj'] ?? 0) : 0.0;
         $saldoUPJ = upj_saldo_pengeluaran($db, $sampai);
 
+        /* Saldo Berjalan tiap baris = saldo awal tahun (carry) + mutasi s/d baris itu —
+           disusun menaik (tanggal, lalu urut entri) supaya searah dengan tabel saldo;
+           setor-admin (tarik tunai kas admin) menaikkan, entry biasa menurunkan —
+           rumusnya sama dengan upj_saldo_pengeluaran(). Dihitung atas SELURUH baris
+           ≤ $sampai (bukan yang lolos filter) agar angkanya tetap benar saat filter
+           `dari`/`q` menyembunyikan baris di tengah. */
+        $urut = [];
+        foreach ($riw as $idxR => $r) {
+            $tgR = (string)$r['j']['tanggal'];
+            if ($sampai !== '' && $tgR > $sampai) { continue; }   // tak memengaruhi baris ≤ sampai
+            $urut[] = ['i' => $idxR, 'tgl' => $tgR, 'ord' => (int)$r['ord'],
+                       'n' => (float)($r['j']['nominal'] ?? 0),
+                       'setor' => (string)($r['j']['tipe'] ?? '') === 'setor-admin'];
+        }
+        usort($urut, function ($a, $b) {
+            $c = strcmp($a['tgl'], $b['tgl']);
+            return $c !== 0 ? $c : ($a['ord'] <=> $b['ord']);
+        });
+        $sbl = []; $sBerjalan = $awalUPJ;
+        foreach ($urut as $u) {
+            $sBerjalan += $u['setor'] ? $u['n'] : -$u['n'];
+            $sbl[$u['i']] = $sBerjalan;
+        }
+
         $list = []; $totKeluar = 0.0; $jml = 0;
-        foreach ($riw as $r) {
+        foreach ($riw as $idxR => $r) {
             $x  = $r['j'];
             $tg = (string)$x['tanggal'];
             if ($dari !== '' && $tg < $dari) { continue; }
@@ -6398,6 +6426,7 @@ if ($p === 'kaskus-keluar') {
                 }
                 if (!$hit) { continue; }
             }
+            $x['saldo_berjalan'] = $sbl[$idxR] ?? null;   // utk kolom Saldo Berjalan Excel
             $list[] = $x;
             $jml++;
         }
