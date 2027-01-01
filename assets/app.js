@@ -3198,6 +3198,7 @@ async function pageMutasi(kode, opt) {
         ${(Array.isArray(santri) ? santri : []).map(s => `<option value="${esc(s.id)}" ${f.santri_id === s.id ? 'selected' : ''}>${esc(s.nama)} — ${esc(s.kelas || '-')}</option>`).join('')}
       </select></div>
       <button class="btn" id="m-reset">Reset</button>
+      <button class="btn" id="m-xlsx">⬇ Excel</button>
       <button class="btn" id="m-csv">⬇ CSV</button>
       <button class="btn" onclick="window.print()">🖨️ Cetak</button>
     </div>
@@ -3342,7 +3343,9 @@ async function pageMutasi(kode, opt) {
     tabel: diMutasi ? '#m-tbl' : '#m-rtbl',
     nomor: !diMutasi,
     kata: true,
-    hitung: (vis) => {
+    /* `q` = kotak Cari hasil saringan (argumen kedua pasangFilterTabel) — wajib
+       diterima, tab Rekap memakainya utk membedakan total terpasang vs total baris */
+    hitung: (vis, q) => {
       if (diMutasi) {
         let masuk = 0, keluar = 0;
         vis.forEach(i => {
@@ -3441,6 +3444,21 @@ async function pageMutasi(kode, opt) {
       [], ['REKAP SALDO PER SANTRI'],
       ['No', 'Nama Santri', 'Kelas', 'Saldo Awal', 'Masuk', 'Keluar', 'Saldo Akhir'], ...rec
     ]);
+  };
+  /* --- unduh Excel (2 sheet: Mutasi + Rekap Saldo per Santri) — hanya baris
+     yang tampil (ikut saringan kotak cari), sama dengan CSV --- */
+  $('#m-xlsx').onclick = () => {
+    const visM = indeksTerlihat('#m-tbl') || list.map((_, i) => i);
+    const visR = indeksTerlihat('#m-rtbl') || rekap.map((_, i) => i);
+    exportMutasiExcel(
+      visM.map(i => list[i]),
+      visR.map(i => rekap[i]),
+      {
+        sub: cfg.sub, akun: cfg.akun, periodeTxt,
+        saldoAwal: data.saldo_awal, totalMasuk: data.total_masuk,
+        totalKeluar: data.total_keluar, saldoAkhir: data.saldo_akhir
+      }
+    );
   };
 
   /* --- aksi baris --- */
@@ -4454,58 +4472,141 @@ function exportKaskusKeluarExcel(baris, info) {
     return (v === null || v === undefined) ? jalan : (Number(v) || 0);
   });
 
-  const nC = 5;
-  const aoa = [], sty = [];
-  const tambah = (isi, gaya) => { aoa.push(isi); sty.push(gaya); };
-
-  const rJudul = new Array(nC).fill('');
-  rJudul[0] = 'JURNAL KAS KELUAR (UPJ) — ' + ((info && info.periodeTxt) || 'Seluruh periode');
-  const rInfo = new Array(nC).fill('');
-  rInfo[0] = rows.length + ' transaksi · Saldo Pengeluaran ' + fmt((info && info.saldo) || 0)
-    + ' · Saldo awal tahun ' + fmt((info && info.awalUpj) || 0) + ' · Diunduh ' + tglLabel(today());
-  tambah(rJudul, new Array(nC).fill(XLS_S.JUDUL));
-  tambah(rInfo, new Array(nC).fill(XLS_S.INFO));
-  tambah(new Array(nC).fill(''), new Array(nC).fill(0));          /* pemisah tipis */
-  tambah(['Tanggal', 'No Nota', 'Keterangan (Lengkap)', 'Jumlah', 'Saldo Berjalan'],
-    new Array(nC).fill(XLS_S.HEAD));
-
-  rows.forEach((j, i) => {
-    const z = i % 2 === 1;
-    tambah([
+  /* baris TOTAL: jumlah Jumlah + saldo berjalan baris terakhir */
+  const totJml = rows.reduce((a, j) => a + (Number(j.nominal) || 0), 0);
+  const lembar = xlsxLembarRakit({
+    nama: namaSheetExcel('Jurnal Kas Keluar', new Set()),
+    judul: 'JURNAL KAS KELUAR (UPJ) — ' + ((info && info.periodeTxt) || 'Seluruh periode'),
+    info: rows.length + ' transaksi · Saldo Pengeluaran ' + fmt((info && info.saldo) || 0)
+      + ' · Saldo awal tahun ' + fmt((info && info.awalUpj) || 0) + ' · Diunduh ' + tglLabel(today()),
+    kolom: [
+      { h: 'Tanggal', w: 12, t: 'teks' },
+      { h: 'No Nota', w: 14, t: 'pusat' },
+      { h: 'Keterangan (Lengkap)', w: 70, t: 'teks' },
+      { h: 'Jumlah', w: 16, t: 'angka' },
+      { h: 'Saldo Berjalan', w: 18, t: 'angka' }
+    ],
+    baris: rows.map((j, i) => [
       tglLabel(j.tanggal),
       String(j.no_bkk || ''),
       ketLengkap(j),
       Number(j.nominal) || 0,
       sbl[i]
-    ], [
-      z ? XLS_S.TEKS_Z : XLS_S.TEKS,       /* Tanggal */
-      z ? XLS_S.NO_Z : XLS_S.NO,           /* No Nota */
-      z ? XLS_S.TEKS_Z : XLS_S.TEKS,       /* Keterangan (Lengkap) */
-      z ? XLS_S.ANGKA_Z : XLS_S.ANGKA,     /* Jumlah */
-      z ? XLS_S.ANGKA_Z : XLS_S.ANGKA      /* Saldo Berjalan */
-    ]);
+    ]),
+    total: ['TOTAL (' + rows.length + ' transaksi)', '', '', totJml, sbl[sbl.length - 1]]
   });
-
-  /* baris TOTAL: jumlah Jumlah + saldo berjalan baris terakhir */
-  const totJml = rows.reduce((a, j) => a + (Number(j.nominal) || 0), 0);
-  tambah(['TOTAL (' + rows.length + ' transaksi)', '', '', totJml, sbl[sbl.length - 1]],
-    [XLS_S.TOT_TEKS, XLS_S.TOT_TEKS, XLS_S.TOT_TEKS, XLS_S.TOT_ANGKA, XLS_S.TOT_ANGKA]);
-
-  const merges = [
-    { s: { r: 0, c: 0 }, e: { r: 0, c: nC - 1 } },                        /* judul */
-    { s: { r: 1, c: 0 }, e: { r: 1, c: nC - 1 } },                        /* info */
-    { s: { r: aoa.length - 1, c: 0 }, e: { r: aoa.length - 1, c: 2 } }    /* label TOTAL */
-  ];
-  const rowH = { 0: 26, 1: 14, 2: 6, 3: 18 };
-  const cols = [12, 14, 70, 16, 18];
 
   const namaFile = `jurnal-kas-keluar-${today()}.xlsx`;
   try {
-    xlsxUnduh(namaFile, [{
-      nama: namaSheetExcel('Jurnal Kas Keluar', new Set()),
-      xml: xlsxSheetXml({ aoa, sty, nC, cols, rowH, merges })
-    }], 'Jurnal Kas Keluar UPJ');
+    xlsxUnduh(namaFile, [lembar], 'Jurnal Kas Keluar UPJ');
     toast(`Excel diunduh: ${namaFile} (${rows.length} baris)`);
+  } catch (e) {
+    console.error(e);
+    toast('Gagal membuat file Excel: ' + (e && e.message ? e.message : e), 'error');
+  }
+}
+
+/* =========================================================
+   UNDUH EXCEL MUTASI KAS KHUSUS (Jurnal Uang Saku / Tabungan /
+   Tagihan Lain — halaman pageMutasi, dipakai admin & UPJ)
+   Sheet 1 MUTASI — kolom persis Excel Jurnal UPJ: Tanggal · No Nota ·
+   Keterangan (Lengkap) · Jumlah · Saldo Berjalan (urut menaik, `saldo` sudah
+   dihitung server dari saldo awal kolom Data Santri → filter Dari ikut
+   menyumbang ke saldo awal, filter Jenis/Cari hanya menyembunyikan baris).
+   Sheet 2 REKAP SALDO PER SANTRI — No · Nama · Kelas · Saldo Awal · Masuk ·
+   Keluar · Saldo Akhir (ikut baris yang tampil, seperti ekspor CSV).
+   ========================================================= */
+function exportMutasiExcel(baris, rekapBaris, info) {
+  const rows = Array.isArray(baris) ? baris : [];
+  const rec = Array.isArray(rekapBaris) ? rekapBaris : [];
+  if (!rows.length && !rec.length) { toast('Belum ada data mutasi untuk diekspor', 'error'); return; }
+  const akunUp = String((info && info.akun) || '').toUpperCase();
+  const periode = (info && info.periodeTxt) || 'Seluruh periode';
+  const terpakai = new Set();
+
+  /* Keterangan (Lengkap) — meniru kolom Keterangan tabel mutasi:
+     masuk = nama • label tagihan • keterangan;
+     keluar = nama • keterangan • akun ← sumber dana */
+  const ketLengkap = (j) => {
+    const bagian = [];
+    const nama = String(j.nama || '').trim(); if (nama) bagian.push(nama);
+    const lbl = String(j.label_tagihan || '').trim(); if (lbl) bagian.push(lbl);
+    const ket = String(j.keterangan || '').trim(); if (ket) bagian.push(ket);
+    if (j.arah === 'keluar') {
+      const akun = String(j.akun || '').trim();
+      const sumber = String(j.sumber_dana || '').trim();
+      if (akun || sumber) bagian.push(akun + (sumber ? ' ← ' + sumber : ''));
+    }
+    return bagian.join(' • ');
+  };
+  const noNota = (j) => String(j.no_bkm || j.no_bkk || '');
+
+  const sheets = [];
+  if (rows.length) {
+    sheets.push(xlsxLembarRakit({
+      nama: namaSheetExcel('Mutasi', terpakai),
+      judul: 'MUTASI ' + akunUp + ' — ' + periode,
+      info: rows.length + ' mutasi · Saldo awal ' + fmt((info && info.saldoAwal) || 0)
+        + ' · Masuk ' + fmt((info && info.totalMasuk) || 0)
+        + ' · Keluar ' + fmt((info && info.totalKeluar) || 0)
+        + ' · Saldo akhir ' + fmt((info && info.saldoAkhir) || 0) + ' · Diunduh ' + tglLabel(today()),
+      kolom: [
+        { h: 'Tanggal', w: 12, t: 'teks' },
+        { h: 'No Nota', w: 14, t: 'pusat' },
+        { h: 'Keterangan (Lengkap)', w: 70, t: 'teks' },
+        { h: 'Jumlah', w: 16, t: 'angka' },
+        { h: 'Saldo Berjalan', w: 18, t: 'angka' }
+      ],
+      baris: rows.map(j => [
+        tglLabel(j.tanggal),
+        noNota(j),
+        ketLengkap(j),
+        Number(j.nominal) || 0,
+        Number(j.saldo) || 0
+      ]),
+      /* TOTAL: Masuk & Keluar dicantumkan di label (Jumlah dua arah tak
+         dijumlahkan jadi satu angka), kolom Saldo Berjalan = Saldo akhir */
+      total: ['TOTAL (' + rows.length + ' mutasi) — Masuk ' + fmt((info && info.totalMasuk) || 0)
+        + ' · Keluar ' + fmt((info && info.totalKeluar) || 0),
+        '', '', '', Number((info && info.saldoAkhir) || 0)]
+    }));
+  }
+  if (rec.length) {
+    sheets.push(xlsxLembarRakit({
+      nama: namaSheetExcel('Rekap Saldo', terpakai),
+      judul: 'REKAP SALDO PER SANTRI — ' + akunUp,
+      info: rec.length + ' santri · ' + periode + ' · Saldo akhir ' + fmt((info && info.saldoAkhir) || 0)
+        + ' · Diunduh ' + tglLabel(today()),
+      kolom: [
+        { h: 'No', w: 6, t: 'pusat' },
+        { h: 'Nama Santri', w: 34, t: 'teks' },
+        { h: 'Kelas', w: 10, t: 'pusat' },
+        { h: 'Saldo Awal', w: 16, t: 'angka' },
+        { h: 'Masuk', w: 16, t: 'angka' },
+        { h: 'Keluar', w: 16, t: 'angka' },
+        { h: 'Saldo Akhir', w: 18, t: 'angka' }
+      ],
+      baris: rec.map((r, i) => [
+        i + 1,
+        String(r.nama || '') + (r.santri_id ? '' : ' (manual)'),
+        String(r.kelas || '-'),
+        Number(r.saldo_awal) || 0,
+        Number(r.masuk) || 0,
+        Number(r.keluar) || 0,
+        Number(r.saldo) || 0
+      ]),
+      total: ['Total ' + rec.length + ' santri', '', '',
+        Number((info && info.saldoAwal) || 0),
+        Number((info && info.totalMasuk) || 0),
+        Number((info && info.totalKeluar) || 0),
+        Number((info && info.saldoAkhir) || 0)]
+    }));
+  }
+
+  const namaFile = `mutasi-${(info && info.sub) || 'kas-khusus'}-${today()}.xlsx`;
+  try {
+    xlsxUnduh(namaFile, sheets, 'Mutasi ' + akunUp);
+    toast(`Excel diunduh: ${namaFile} (${sheets.length} sheet)`);
   } catch (e) {
     console.error(e);
     toast('Gagal membuat file Excel: ' + (e && e.message ? e.message : e), 'error');
@@ -7714,6 +7815,50 @@ function xlsxUnduh(namaFile, sheets, judul) {
   a.click();
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 5000);
+}
+
+/* ================= Rakit 1 sheet .xlsx bergaya =================
+   Baris judul & info (merge penuh), pemisah tipis, baris kepala, baris data
+   (zebra) & baris TOTAL opsional (merge label A..C) — dipakai unduhan Excel
+   Jurnal Kas Keluar (UPJ) & Mutasi kas khusus supaya gayanya selalu sama.
+   ops = { nama, judul, info, kolom: [{h, w, t: 'teks'|'pusat'|'angka'}],
+           baris: [[…]], total?: […] } */
+function xlsxLembarRakit(ops) {
+  const nC = ops.kolom.length;
+  const gayaIsi = (t, z) => t === 'angka' ? (z ? XLS_S.ANGKA_Z : XLS_S.ANGKA)
+    : t === 'pusat' ? (z ? XLS_S.NO_Z : XLS_S.NO)
+    : (z ? XLS_S.TEKS_Z : XLS_S.TEKS);
+  const aoa = [], sty = [];
+  const tambah = (isi, g) => { aoa.push(isi); sty.push(g); };
+
+  const rJudul = new Array(nC).fill(''); rJudul[0] = ops.judul;
+  const rInfo = new Array(nC).fill(''); rInfo[0] = ops.info;
+  tambah(rJudul, new Array(nC).fill(XLS_S.JUDUL));
+  tambah(rInfo, new Array(nC).fill(XLS_S.INFO));
+  tambah(new Array(nC).fill(''), new Array(nC).fill(0));          /* pemisah tipis */
+  tambah(ops.kolom.map(k => k.h), new Array(nC).fill(XLS_S.HEAD));
+
+  (ops.baris || []).forEach((isi, i) => {
+    const z = i % 2 === 1;
+    tambah(isi, ops.kolom.map(k => gayaIsi(k.t, z)));
+  });
+
+  const merges = [
+    { s: { r: 0, c: 0 }, e: { r: 0, c: nC - 1 } },                 /* judul */
+    { s: { r: 1, c: 0 }, e: { r: 1, c: nC - 1 } }                  /* info */
+  ];
+  if (ops.total) {
+    tambah(ops.total, ops.kolom.map(k => (k.t === 'angka' ? XLS_S.TOT_ANGKA : XLS_S.TOT_TEKS)));
+    merges.push({ s: { r: aoa.length - 1, c: 0 }, e: { r: aoa.length - 1, c: Math.min(2, nC - 1) } });
+  }
+
+  return {
+    nama: ops.nama,
+    xml: xlsxSheetXml({
+      aoa, sty, nC, cols: ops.kolom.map(k => k.w),
+      rowH: { 0: 26, 1: 14, 2: 6, 3: 18 }, merges
+    })
+  };
 }
 
 /* ---------- tab Data Guru & Karyawan — kanvas 48 kolom editable (upsert) ---------- */
