@@ -809,6 +809,7 @@ async function gantiTahun(y) {
     const page = STATE.page;
     STATE = { page, laporan: {}, iuran: {}, santri: { grup: 'umum' }, jurnal: {}, rekap: {}, mutasi: {}, kwitansi: {}, saldoAkun: {}, suratTagihan: {}, kreditur: {}, kaskusKeluar: {}, rekapSaldo: {}, kepulangan: {} };
     GJ = { list: [], setelan: null, guru: [], jenis: [], akun: null, profil: null, batch: null, insList: [] };
+    GJ_GURU_PENUH = [];               /* peta kelompok Rekap Insentif ikut tahun baru */
     WALI_RINGKAS = null;
     toast((peranUpj() ? 'Tahun akun UPJ: ' : 'Tahun aktif: ') + y);
     await loadHeader();
@@ -5111,6 +5112,9 @@ async function pageKreditur() {
    slip per orang (JPG + WhatsApp) & tanda tangan penerimaan
    ========================================================= */
 let GJ = { list: [], setelan: null, guru: [], jenis: [], akun: null, profil: null, batch: null, insList: [] };
+/* daftar guru TANPA filter Cari (baris rekap selalu tampil lengkap) — sumber peta
+   kelompok utk urutkan baris Rekap Insentif; ikut dikosongkan saat ganti tahun */
+let GJ_GURU_PENUH = [];
 /* kanvas Rekap/Data Guru belum disimpan — pindah tab/filter membuang perubahan.
    Karena Rekap & Data Guru kini 1 halaman (Draf Insentif), kotoran dicatat per
    kanvas supaya menyimpan salah satunya bisa memperingatkan kanvas satunya. */
@@ -5168,6 +5172,37 @@ function urutGuruKelompok(list) {
     if (ka.toLowerCase() !== kb.toLowerCase()) return ka.localeCompare(kb, 'id');
     return String((a && a.nama) || '').localeCompare(String((b && b.nama) || ''), 'id');
   });
+}
+
+/** Peta nama guru → kelompok (huruf kecil, tanpa spasi tepi) — dipakai pengurutan
+ *  baris Rekap Insentif (kanvas rekap tidak menyimpan kolom kelompok).
+ *  Sumber: GJ_GURU_PENUH (tanpa filter Cari) agar lengkap walau kotak Cari terisi */
+function petaKelompokNama() {
+  const m = new Map();
+  const sumber = (typeof GJ_GURU_PENUH !== 'undefined' && Array.isArray(GJ_GURU_PENUH) && GJ_GURU_PENUH.length)
+    ? GJ_GURU_PENUH
+    : (typeof GJ !== 'undefined' && GJ && Array.isArray(GJ.guru) ? GJ.guru : []);
+  sumber.forEach(g => {
+    const nm = String((g && g.nama) || '').trim().toLowerCase();
+    if (nm && !m.has(nm)) { m.set(nm, String((g && g.kelompok) || '').trim()); }
+  });
+  return m;
+}
+/** Urutkan baris Rekap Insentif PER KELOMPOK (urut resmi KELOMPOK: Kepesantrenan →
+ *  Kepondokan → SMP dan SMA → Karyawan → Pengabdian → kustom → Tanpa Kelompok),
+ *  bukan abjad — nama tanpa data guru ikut "Tanpa Kelompok", baris kosong paling
+ *  akhir; urutan relatif DI DALAM 1 kelompok tetap dipertahankan (sort stabil + idx asli) */
+function urutBarisRekap(baris) {
+  const peta = petaKelompokNama();
+  return (baris || []).map((b, i) => ({ b, i })).sort((x, y) => {
+    const nx = String((x.b && x.b.nama) || '').trim();
+    const ny = String((y.b && y.b.nama) || '').trim();
+    if (!nx !== !ny) { return nx ? -1 : 1; }              /* baris kosong paling akhir */
+    const ix = urutKelompokIdx(nx ? (peta.get(nx.toLowerCase()) || '') : '');
+    const iy = urutKelompokIdx(ny ? (peta.get(ny.toLowerCase()) || '') : '');
+    if (ix !== iy) { return ix - iy; }
+    return x.i - y.i;                                     /* relatif dalam kelompok */
+  }).map(x => x.b);
 }
 function selKelompok(sel) {
   const v = String(sel || '');
@@ -5819,7 +5854,7 @@ function importRekap(grid, periode) {
     if (!baris.length) { return toast('Tidak ada baris ber-nama guru — periksa kolom "Nama"', 'error'); }
     const lama = (grid.data() || []).filter(x => String(x.nama || '').trim()).length;
     if (lama && !confirm('Ganti ' + lama + ' baris di canvas dengan ' + baris.length + ' baris dari file?')) { return; }
-    grid.ganti(baris);
+    grid.ganti(urutBarisRekap(baris));   /* hasil import tetap disusun per kelompok */
     closeModal();
     let pesan = baris.length + ' baris diimport — tinjau lalu klik 💾 Simpan';
     if (tanpaNama) { pesan += ' (' + tanpaNama + ' baris tanpa nama diabaikan)'; }
@@ -7176,10 +7211,12 @@ function insBukaGrid(wrap, baris, onDirty, opt) {
     isiDariGuru(guru) {
       /* isi baris BARU dari Data Guru: pokok → Pokok SMP, tunjangan → Jabatan 1 Jumlah,
          rincian → kolom tetap / slot i1–i4, potongan → Potongan Jumlah.
-         Baris yang namanya sudah ada dibiarkan (tidak ditimpa). */
+         Baris yang namanya sudah ada dibiarkan (tidak ditimpa).
+         Baris lama & baru disusun ULANG per kelompok (bukan abjad) — lihat urutBarisRekap() */
       let n = 0;
       const lewat = [];
-      (guru || []).forEach(g => {
+      const barisTerpilih = (sel.r >= 0 && sel.r < data.length) ? data[sel.r] : null;
+      urutGuruKelompok(guru).forEach(g => {
         if (!g || !g.aktif) { return; }
         const nm = String(g.nama || '').trim();
         if (!nm) { return; }
@@ -7191,7 +7228,14 @@ function insBukaGrid(wrap, baris, onDirty, opt) {
         data.push({ id: row.id, nama: nm, c });
         n++;
       });
-      if (n) { tandai(); gambar(); }
+      if (n) {
+        data = urutBarisRekap(data);           /* seluruh baris (lama + baru) per kelompok */
+        if (barisTerpilih) {
+          const i = data.indexOf(barisTerpilih); /* seleksi ikut pindah ke barisnya */
+          sel = { r: i >= 0 ? i : -1, c: sel.c };
+        }
+        tandai(); gambar();
+      }
       return { n, lewat };
     }
   };
@@ -7322,6 +7366,8 @@ async function insInitTab(f) {
           } catch (e) { /* periode sebelumnya gagal dimuat → biarkan kosong */ }
         }
       }
+      /* urutkan PER KELOMPOK (bukan abjad) — lihat urutBarisRekap() */
+      baris = urutBarisRekap(baris);
       host.innerHTML = '';
       grid = insBukaGrid(host, baris, tandaiKotor);
       if (salinanDari) {
@@ -8174,7 +8220,7 @@ async function pageGaji() {
   f.tab = ['rekap', 'insentif', 'bayar'].includes(STATE.sub) ? STATE.sub : 'rekap';
   STATE.gaji = f;
   const qs = f.q ? '?q=' + encodeURIComponent(f.q) : '';
-  const [gr, gj, akun, set, jns, det, ins] = await Promise.all([
+  const [gr, gj, akun, set, jns, det, ins, grPenuh] = await Promise.all([
     API.get('/api/guru' + qs),
     API.get('/api/gaji'),
     API.get('/api/akun'),
@@ -8182,7 +8228,10 @@ async function pageGaji() {
     API.get('/api/jenis-insentif').then(d => d.list || []).catch(() => []),
     f.detail ? API.get('/api/gaji?id=' + encodeURIComponent(f.detail)).then(d => d.batch).catch(e => { toast(e.message, 'error'); return null; })
              : Promise.resolve(null),
-    API.get('/api/insentif').then(d => d.list || []).catch(() => [])
+    API.get('/api/insentif').then(d => d.list || []).catch(() => []),
+    /* daftar guru TANPA filter Cari — peta kelompok utk urutkan baris Rekap Insentif
+       (baris rekap selalu lengkap, jadi peta ikut lengkap walau Cari aktif) */
+    f.q ? API.get('/api/guru').then(d => d.list || []).catch(() => null) : Promise.resolve(null)
   ]);
   if (STATE.page !== 'gaji') { return; }
   if (f.detail && !det) {   /* batch sudah dihapus di tab lain → kembali ke daftar */
@@ -8190,6 +8239,7 @@ async function pageGaji() {
     return pageGaji();
   }
   GJ = { list: gj.list || [], setelan: gj.setelan || {}, guru: gr.list || [], jenis: jns, akun, profil: set, batch: det, insList: ins };
+  GJ_GURU_PENUH = (grPenuh && grPenuh.length) ? grPenuh : (GJ.guru || []);
   gajiPollMulai();
 
   const totalSemua = GJ.list.reduce((a, b) => a + (Number(b.total) || 0), 0);
