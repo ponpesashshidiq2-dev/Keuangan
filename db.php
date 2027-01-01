@@ -1605,8 +1605,39 @@ function saldo_awal_kas_khusus_total(array $db): float {
  *   2027 dst              → dihitung ulang dari SALDO AKHIR tahun sebelumnya,
  *                                 setiap saat (bukan snapshot sekali tulis).
  *   Dipakai: hitung_saldo (kas), saldo_bank_cash (bank), p=saldo-akun (akun),
- *            saldo_kas_khusus_* (uang saku/tabungan/tagihan lain per santri).
+ *            saldo_kas_khusus_* (uang saku/tabungan/tagihan lain per santri),
+ *            upj_saldo_pengeluaran (Saldo Pengeluaran halaman UPJ).
  * ========================================================= */
+
+/**
+ * Saldo Pengeluaran halaman UPJ (p=kaskus-keluar) untuk tahun berjalan:
+ *   SALDO AWAL = saldo akhir 31 Des tahun sebelumnya (carry-over dari
+ *   $db['saldo_awal_tahun']['upj'] — 0 pada tahun pertama), ditambah seluruh
+ *   kas keluar yang dicatat lewat halaman ini (pencatat=upj): entry & tarik tunai
+ *   biasa MENGURANGI, baris tipe=setor-admin (tarik tunai kas admin) JUSTRU
+ *   MENAIKKAN → bisa minus. Tanda = tampilan kartu "Saldo Pengeluaran".
+ * $sampai (opsional) membatasi mutasi s/d tanggal itu — saldo per AKHIR periode;
+ * '' = seluruh tahun. Filter "dari" TIDAK memengaruhi saldo (hanya tabel).
+ */
+function upj_saldo_pengeluaran(array $db, string $sampai = ''): float {
+    $s = (isset($db['saldo_awal_tahun']) && is_array($db['saldo_awal_tahun']))
+       ? (float)($db['saldo_awal_tahun']['upj'] ?? 0) : 0.0;
+    foreach (($db['jurnal'] ?? []) as $x) {
+        if (($x['arah'] ?? '') !== 'keluar') { continue; }
+        if ((string)($x['pencatat'] ?? '') !== 'upj') { continue; }
+        if ($sampai !== '' && (string)($x['tanggal'] ?? '') > $sampai) { continue; }
+        $n  = (float)($x['nominal'] ?? 0);
+        $s += ((string)($x['tipe'] ?? '') === 'setor-admin') ? $n : -$n;
+    }
+    /* tarik tunai kas admin (kini baris transaksi — tanpa baris jurnal) menaikkan saldo */
+    foreach (($db['transaksi'] ?? []) as $t) {
+        if ((string)($t['tipe'] ?? '') !== 'setor-admin') { continue; }
+        if ((string)($t['jenis'] ?? '') !== 'keluar') { continue; }
+        if ($sampai !== '' && (string)($t['tanggal'] ?? '') > $sampai) { continue; }
+        $s += (float)($t['jumlah'] ?? 0);
+    }
+    return $s;
+}
 function db_saldo_akhir_akun(array $db): array {
     $out = [];
     foreach (akun_pemasukan_list($db) as $nama) { $out[$nama] = 0.0; }
@@ -1661,6 +1692,8 @@ function db_saldo_awal_tahun(int $tahun): ?array {
         'bank'       => ['BRI' => (float)$bk['BRI'], 'BSI' => (float)$bk['BSI'], 'BPD' => (float)$bk['BPD']],
         'akun'       => db_saldo_akhir_akun($prev),
         'kas_khusus' => db_kas_khusus_saldo_akhir($prev),
+        /* Saldo Pengeluaran halaman UPJ per 31 Des — pembuka saldo UPJ tahun berjalan */
+        'upj'        => upj_saldo_pengeluaran($prev),
     ];
 }
 

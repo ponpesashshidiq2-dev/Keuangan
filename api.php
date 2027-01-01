@@ -6210,12 +6210,16 @@ if ($p === 'saldo-akun') {
  * KAS KHUSUS KELUAR — halaman khusus pengguna UPJ
  *   "Saldo Pengeluaran" = SALDO BERJALAN jurnal yang dicatat lewat halaman ini
  *   (baris berpenanda pencatat=upj — sumber dana bebas, kas khusus maupun
- *   Kas/Bank dsb.): mulai 0, tiap entry/tarik tunai mengurangi,
- *   hapus membatalkan → bisa minus. Saldo riil 3 akun kas khusus tetap dikirim
- *   terpisah sebagai saldo_kas_khusus + pot[] (dipakai batas tarik tunai).
+ *   Kas/Bank dsb.): PEMBUKA = saldo akhir 31 Des tahun sebelumnya (carry-over
+ *   db_saldo_awal_tahun['upj'] — 0 pada tahun pertama, jadi awal 2027 = saldo
+ *   31 Des 2026), tiap entry/tarik tunai mengurangi, baris tipe=setor-admin
+ *   justru menaikkan, hapus membatalkan → bisa minus. Saldo riil 3 akun kas
+ *   khusus tetap dikirim terpisah sebagai saldo_kas_khusus + pot[] (dipakai
+ *   batas tarik tunai).
  * GET  p=kaskus-keluar&dari=&sampai=&q=
- *      → {saldo_pengeluaran, saldo_kas_khusus, pot[], riwayat[], total_keluar, jumlah, akun_keluar[], kas_khusus[]}
- *      riwayat & saldo mengikuti filter tanggal (q hanya menyaring riwayat/tabel)
+ *      → {saldo_pengeluaran, saldo_awal_upj, saldo_kas_khusus, pot[], riwayat[], total_keluar, jumlah, akun_keluar[], kas_khusus[]}
+ *      saldo_pengeluaran = SALDO PER AKHIR PERIODE (carry + mutasi s/d `sampai`);
+ *      `dari` hanya menyaring riwayat/tabel & total_keluar, `q` hanya tabel
  * POST p=kaskus-keluar&act=tarik-tunai {tanggal, nominal, keterangan, sumber}
  *      → jurnal kas keluar (akun "Tarik Tunai Kas Khusus", jenis Cas = kas/cash admin)
  *        ditandai pencatat=upj — transaksi ikut tercatat di Jurnal Kas admin
@@ -6239,22 +6243,8 @@ if ($p === 'kaskus-keluar') {
         return $s;
     };
 
-    /** saldo berjalan UPJ — kas keluar yang dicatat halaman ini (baris jurnal) ditambah
-        tarik tunai kas admin (kini baris transaksi, tanpa baris jurnal) */
-    $hitungSaldoUPJ = function (array $db): float {
-        $tot = 0.0;
-        foreach ($db['jurnal'] as $x) {
-            if (($x['arah'] ?? '') !== 'keluar') { continue; }
-            if ((string)($x['pencatat'] ?? '') !== 'upj') { continue; }
-            if ((string)($x['tipe'] ?? '') === 'setor-admin') { $tot -= (float)$x['nominal']; }
-            else { $tot += (float)$x['nominal']; }
-        }
-        foreach (($db['transaksi'] ?? []) as $t) {
-            if ((string)($t['tipe'] ?? '') !== 'setor-admin') { continue; }
-            $tot -= (float)($t['jumlah'] ?? 0);
-        }
-        return $tot;
-    };
+    /** saldo berjalan UPJ — lihat upj_saldo_pengeluaran() di db.php (carry-over 31 Des
+        tahun lalu + kas keluar yang dicatat halaman ini + tarik tunai kas admin) */
 
     if ($method === 'GET') {
         $dari   = isset($_GET['dari']) ? (string)$_GET['dari'] : '';
@@ -6308,16 +6298,21 @@ if ($p === 'kaskus-keluar') {
             return $c !== 0 ? $c : ($b['ord'] <=> $a['ord']);
         });
 
-        /* saldo berjalan UPJ: mulai 0, tiap kas keluar yang dicatat di sini mengurangi (bisa minus) */
-        $list = []; $totKeluar = 0.0; $jml = 0; $saldoUPJ = 0.0;
+        /* Saldo Pengeluaran = SALDO PER AKHIR PERIODE: saldo awal carry-over (saldo
+           akhir 31 Des tahun sebelumnya — 0 pada tahun pertama) + seluruh mutasi
+           dicatat UPJ s/d $sampai; filter $dari hanya menyaring tabel & total keluar.
+           setor-admin (tarik tunai dari kas admin) menaikkan saldo; entry/tarik tunai
+           biasa menurunkan → bisa minus. */
+        $awalUPJ = (isset($db['saldo_awal_tahun']) && is_array($db['saldo_awal_tahun']))
+                 ? (float)($db['saldo_awal_tahun']['upj'] ?? 0) : 0.0;
+        $saldoUPJ = upj_saldo_pengeluaran($db, $sampai);
+
+        $list = []; $totKeluar = 0.0; $jml = 0;
         foreach ($riw as $r) {
             $x  = $r['j'];
             $tg = (string)$x['tanggal'];
             if ($dari !== '' && $tg < $dari) { continue; }
             if ($sampai !== '' && $tg > $sampai) { continue; }
-            /* setor-admin (tarik tunai dari kas admin) menaikkan saldo; entry/tarik tunai biasa menurunkan */
-            if ((string)($x['tipe'] ?? '') === 'setor-admin') { $saldoUPJ += (float)$x['nominal']; }
-            else { $saldoUPJ -= (float)$x['nominal']; }
             $totKeluar  += (float)$x['nominal'];
             if ($q !== '') {
                 $hit = false;
@@ -6331,7 +6326,8 @@ if ($p === 'kaskus-keluar') {
         }
 
         out([
-            'saldo_pengeluaran' => $saldoUPJ,          // saldo berjalan jurnal UPJ (mulai 0, bisa minus)
+            'saldo_pengeluaran' => $saldoUPJ,          // saldo berjalan jurnal UPJ per akhir periode (bisa minus)
+            'saldo_awal_upj'    => $awalUPJ,           // saldo awal tahun = saldo akhir 31 Des tahun sebelumnya (0 thn pertama)
             'saldo_kas_khusus'  => $total,             // gabungan saldo riil 3 akun kas khusus
             'pot'               => $pot,
             'riwayat'           => $list,
@@ -6400,11 +6396,11 @@ if ($p === 'kaskus-keluar') {
         sinkron_tl_jurnal($db, $j);
         db_save($db);
 
-        /* saldo berjalan UPJ (mulai 0, bisa minus) — seluruh kas keluar yang dicatat
-           lewat halaman ini + tarik tunai kas admin (lihat $hitungSaldoUPJ) */
+        /* saldo berjalan UPJ per akhir periode (saldo awal carry 31 Des tahun lalu +
+           seluruh kas keluar yang dicatat lewat halaman ini + tarik tunai kas admin) */
         $totBaru = 0.0;
         foreach (kas_khusus_akun_list() as $akunK) { $totBaru += $kaskus_saldo($db, $akunK); }
-        $j['saldo_pengeluaran'] = -$hitungSaldoUPJ($db);
+        $j['saldo_pengeluaran'] = upj_saldo_pengeluaran($db);
         $j['saldo_kas_khusus']  = $totBaru;
         out($j, 201);
     }
@@ -6454,10 +6450,10 @@ if ($p === 'kaskus-keluar') {
         $db['transaksi'][] = $trx;
         db_save($db);
 
-        /* saldo berjalan UPJ — tarik tunai menaikkan (minus menyusut), persis aturan baris jurnal lama */
+        /* saldo berjalan UPJ per akhir periode — tarik tunai menaikkan (minus menyusut) */
         $totBaru = 0.0;
         foreach (kas_khusus_akun_list() as $akunK) { $totBaru += $kaskus_saldo($db, $akunK); }
-        $trx['saldo_pengeluaran'] = -$hitungSaldoUPJ($db);
+        $trx['saldo_pengeluaran'] = upj_saldo_pengeluaran($db);
         $trx['saldo_kas_khusus']  = $totBaru;
         out($trx, 201);
     }

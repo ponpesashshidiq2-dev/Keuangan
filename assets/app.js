@@ -3943,6 +3943,7 @@ async function pageUpjDashboard() {
 
   const pot       = Array.isArray(d.pot) ? d.pot : [];
   const saldo     = Number(d.saldo_pengeluaran) || 0;
+  const awalUpj   = Number(d.saldo_awal_upj) || 0;   /* saldo awal tahun = saldo akhir 31 Des tahun sebelumnya */
   const riwayatJk = Array.isArray(jk) ? jk : [];
   const jmlJk     = riwayatJk.length;
   const totJk     = riwayatJk.reduce((a, x) => a + (Number(x.nominal) || 0), 0);
@@ -3971,14 +3972,14 @@ async function pageUpjDashboard() {
 
     <div class="card">
       <div class="card-head"><h3>📤 Saldo Pengeluaran</h3>
-        <span class="muted">saldo berjalan kas keluar yang <strong>dicatat lewat halaman Jurnal Kas Keluar</strong> — mulai 0, bisa minus</span></div>
+        <span class="muted">saldo berjalan kas keluar yang <strong>dicatat lewat halaman Jurnal Kas Keluar</strong> — ${awalUpj ? 'dibuka dari saldo akhir 31 Des tahun sebelumnya (<strong>' + fmt(awalUpj) + '</strong>)' : 'mulai 0 (tahun pertama)'}, bisa minus</span></div>
       <div class="card-pad">
         <div style="display:flex;gap:14px;align-items:stretch;flex-wrap:wrap">
           <div class="stat saldo" style="flex:1;min-width:250px">
             <div class="stat-ico">📤</div>
             <div class="stat-label">Saldo Pengeluaran</div>
             <div class="stat-value ${saldo < 0 ? 'neg' : ''}" id="kkj-saldo">${fmt(saldo)}</div>
-            <div class="stat-sub">${d.jumlah || 0} transaksi dicatat UPJ • saldo riil 3 akun ${fmt(riil)} • periode Seluruh periode</div>
+            <div class="stat-sub">${d.jumlah || 0} transaksi dicatat UPJ${awalUpj ? ' • saldo awal tahun ' + fmt(awalUpj) : ''} • saldo riil 3 akun ${fmt(riil)} • periode Seluruh periode</div>
           </div>
           <div class="stat" style="display:flex;flex-direction:column;justify-content:center;min-width:230px">
             <div class="stat-label">Tindakan</div>
@@ -4107,6 +4108,7 @@ async function pageKaskusKeluar(opt) {
   const akunKeluar  = Array.isArray(d.akun_keluar) ? d.akun_keluar : [];
   const pemasukan   = (akunP && Array.isArray(akunP.pemasukan)) ? akunP.pemasukan : [];
   const saldo       = Number(d.saldo_pengeluaran) || 0;
+  const awalUpj     = Number(d.saldo_awal_upj) || 0;   /* saldo awal tahun = saldo akhir 31 Des tahun sebelumnya */
   const periodeTxt  = (f.dari || f.sampai)
     ? `${f.dari ? tglLabel(f.dari) : 'Awal'} s/d ${f.sampai ? tglLabel(f.sampai) : 'Sekarang'}`
     : 'Seluruh periode';
@@ -4143,7 +4145,7 @@ async function pageKaskusKeluar(opt) {
       <h2>${esc(set.nama_pesantren)}</h2>
       <p>${esc(set.alamat)}</p>
       <p><strong>LAPORAN JURNAL KAS KELUAR</strong> — ${periodeTxt} (TA ${esc(set.tahun_ajaran)})</p>
-      <p>Saldo Pengeluaran (UPJ) <strong>${fmt(saldo)}</strong> • ${d.jumlah || 0} transaksi dicatat UPJ • Keluar periode ${fmt(d.total_keluar || 0)}</p>
+      <p>Saldo Pengeluaran (UPJ) <strong>${fmt(saldo)}</strong> • ${d.jumlah || 0} transaksi dicatat UPJ • Keluar periode ${fmt(d.total_keluar || 0)}${awalUpj ? ' • Saldo awal tahun (31 Des tahun lalu) ' + fmt(awalUpj) : ''}</p>
     </div>
 
     <div class="card card-pad mt no-print">
@@ -4207,7 +4209,7 @@ async function pageKaskusKeluar(opt) {
 
     <div class="card">
       <div class="card-head"><h3>📤 Riwayat Kas Keluar Dicatat UPJ <span id="kkj-judul">(${riw.length})</span></h3>
-        <span class="muted">Keluar periode ${fmt(d.total_keluar || 0)} — hanya yang dicatat lewat halaman ini; hapus juga membatalkan transaksinya</span></div>
+        <span class="muted">Keluar periode ${fmt(d.total_keluar || 0)} — hanya yang dicatat lewat halaman ini; <strong>Saldo Pengeluaran</strong> = saldo awal tahun (31 Des tahun sebelumnya) + mutasi s/d tanggal <strong>Sampai</strong> — filter Dari hanya menyaring tabel; hapus juga membatalkan transaksinya</span></div>
       <div class="table-wrap">
         ${riw.length ? `<table id="kkj-tbl">
           <thead><tr><th>Tanggal</th><th>No BKK</th><th>Sumber</th><th>Akun</th><th>Dibayarkan / Keterangan</th><th>Jenis</th><th class="num">Nominal</th><th class="actions"></th></tr></thead>
@@ -4376,6 +4378,7 @@ async function pageKaskusKeluar(opt) {
     downloadCsv(`kas-khusus-keluar-${today()}.csv`, [
       ['KAS KHUSUS KELUAR', periodeTxt],
       ['Saldo Pengeluaran', saldo, 'Total Keluar Periode', d.total_keluar || 0],
+      ['Saldo Awal Tahun (31 Des tahun lalu)', d.saldo_awal_upj || 0],
       [], ['SALDO PER AKUN KAS KHUSUS'],
       ['Akun', 'Masuk', 'Keluar', 'Saldo'], ...pot.map(p => [p.akun, p.masuk, p.keluar, p.saldo]),
       [], ['TOTAL', '', '', saldo],
