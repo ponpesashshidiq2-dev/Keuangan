@@ -95,6 +95,9 @@ function db_kunci_tulis(int $tungguMs = 8000): bool {
 /* ---------- cache statis per proses (aman: tiap request PHP proses baru) ---------- */
 function &db_cache_master()   { static $m = null; return $m; }
 function &db_cache_tahun()    { static $t = null; return $t; }
+/* override tahun PER SESI — hanya akun UPJ (pilihan tahun sendiri, tidak ikut
+   tahun aktif admin). Null = memakai tahun aktif global di db.json. */
+function &db_cache_tahun_override() { static $t = null; return $t; }
 function &db_cache_saldo()    { static $c = [];  return $c; }
 
 /** Baca db.json apa adanya (tanpa cache) */
@@ -305,8 +308,21 @@ function db_baca_tahun_raw(int $tahun): ?array {
     return is_array($j) ? $j : null;
 }
 
-/** Tahun aktif (global) — bila belum pernah diatur: file tahun terbaru, else max(2026, tahun sekarang) */
+/**
+ * Tahun aktif SESESI: akun UPJ memakai tahun pilihannya sendiri (override — lihat
+ * db_tahun_override_set); sesi lain memakai tahun aktif global (db.json).
+ * Dipakai db_load/db_save & seluruh endpoint, jadi satu permintaan selalu konsisten
+ * pada satu tahun.
+ */
 function db_tahun(): int {
+    $o = &db_cache_tahun_override();
+    if ($o !== null) { return (int)$o; }
+    return db_tahun_global();
+}
+
+/** Tahun aktif GLOBAL (db.json `tahun_aktif`) — tanpa override sesi; bila belum
+ *  pernah diatur: file tahun terbaru, else max(2026, tahun sekarang) */
+function db_tahun_global(): int {
     $c = &db_cache_tahun();
     if ($c === null) {
         $t = (int)(db_baca_master()['tahun_aktif'] ?? 0);
@@ -323,13 +339,21 @@ function db_tahun(): int {
     return (int)$c;
 }
 
-/** Ganti tahun aktif (endpoint p=tahun) — hanya db.json yang disentuh */
+/** Tetapkan tahun override utk sesi berjalan (null = kembali ke tahun global) */
+function db_tahun_override_set(?int $tahun): void {
+    $o = &db_cache_tahun_override();
+    $o = $tahun;
+}
+
+/** Ganti tahun aktif GLOBAL (endpoint p=tahun, hanya admin) — hanya db.json yang disentuh */
 function db_tahun_set(int $tahun): void {
     $m = db_baca_master();
     $m['tahun_aktif'] = $tahun;
     db_simpan_master($m);
     $c = &db_cache_tahun();
     $c = $tahun;
+    $o = &db_cache_tahun_override();
+    $o = null;
     $s = &db_cache_saldo();
     $s = [];
 }
@@ -577,7 +601,9 @@ function db_save(array $db): void {
     /* Tahun Ajaran ikut ke file tahun (kop cetak) — beda tahun boleh beda nilai */
     $ta = trim((string)($db['pengaturan']['tahun_ajaran'] ?? ''));
     if ($ta !== '') { $tahunData['tahun_ajaran'] = $ta; }
-    $db['tahun_aktif'] = $tahun;
+    /* TAHUN AKTIF GLOBAL tidak boleh ikut berubah oleh sesi yang memakai tahun
+       sendiri (akun UPJ) — file tahun tetap ditulis ke tahun efektif sesi */
+    $db['tahun_aktif'] = db_tahun_global();
     db_simpan_master($db);
     db_tulis_json(db_tahun_file($tahun), ['tahun' => $tahun] + $tahunData);
 }

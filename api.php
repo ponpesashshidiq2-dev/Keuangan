@@ -650,7 +650,38 @@ function pengguna_bersih(array $u, array $db): array {
         'sandi_kirim' => (string)($u['sandi_kirim'] ?? ''),
         /* sandi plaintext terakhir (hanya utk ditampilkan admin di daftar akun wali) */
         'sandi_tampil' => (string)($u['sandi_tampil'] ?? ''),
+        /* tahun pilihan akun UPJ (0 = belum pernah memilih → ikut tahun aktif admin) */
+        'tahun_upj'    => (int)($u['tahun_upj'] ?? 0),
     ];
+}
+
+/**
+ * Tahun pilihan akun UPJ — tersimpan di baris pengguna (`tahun_upj`), BUKAN di
+ * db.json, sehingga pilihan tiap akun UPJ tidak mengubah tahun aktif admin maupun
+ * akun UPJ lain. 0 bila belum pernah memilih (permintaan ikut tahun aktif admin).
+ */
+function pengguna_tahun_upj(array $db, string $penggunaId): int {
+    if ($penggunaId === '') { return 0; }
+    foreach (($db['pengguna'] ?? []) as $u) {
+        if ((string)($u['id'] ?? '') === $penggunaId) {
+            $t = (int)($u['tahun_upj'] ?? 0);
+            return $t >= TAHUN_PERTAMA ? $t : 0;
+        }
+    }
+    return 0;
+}
+
+/** Simpan pilihan tahun akun UPJ (hanya baris pengguna itu) */
+function pengguna_tahun_upj_set(array &$db, string $penggunaId, int $tahun): bool {
+    if ($penggunaId === '') { return false; }
+    foreach (($db['pengguna'] ?? []) as $i => $u) {
+        if ((string)($u['id'] ?? '') === $penggunaId) {
+            $db['pengguna'][$i]['tahun_upj'] = $tahun;
+            $db['pengguna'][$i]['ubah']      = date('c');
+            return true;
+        }
+    }
+    return false;
 }
 
 /** samakan counter pengguna dgn id terbesar — cegah id ganda setelah restore/demo/reset */
@@ -724,6 +755,19 @@ function wa_antre_akun(array &$db, string $hp, string $nama, string $pesan, stri
 /* ---------- status / login / logout / ganti sandi ---------- */
 $SESI  = auth_sesi($db, auth_token_request());
 $PERAN = $SESI ? (string)$SESI['peran'] : '';
+/* ---------- TAHUN KHUSUS AKUN UPJ ----------
+   Akun UPJ memilih tahunnya sendiri lewat dropdown pojok kanan atas — TIDAK ikut
+   tahun aktif admin. Pilihannya disimpan per baris pengguna (`tahun_upj`), lalu
+   dijadikan override sesi ini (db_tahun_override_set) SEBELUM data dimuat ulang,
+   sehingga seluruh endpoint request ini membaca tahun pilihan UPJ. Tahun aktif
+   global di db.json tetap milik admin (lihat db_save). */
+if ($SESI && $PERAN === 'upj') {
+    $thnUPJ = pengguna_tahun_upj($db, (string)($SESI['pengguna_id'] ?? ''));
+    if ($thnUPJ >= TAHUN_PERTAMA) {
+        db_tahun_override_set($thnUPJ);
+        if ($thnUPJ !== db_tahun_global()) { $db = db_load(); }   // muat ulang: file tahun pilihan UPJ
+    }
+}
 /* salinan awal — dipertahankan saat reset / demo / restore agar tidak keluar sendiri */
 $SESI_LAMA     = isset($db['sesi']) && is_array($db['sesi']) ? $db['sesi'] : [];
 $PENGGUNA_LAMA = isset($db['pengguna']) && is_array($db['pengguna']) ? $db['pengguna'] : [];
@@ -836,7 +880,8 @@ if ($p === 'auth') {
 /* ---------- gerbang otorisasi untuk seluruh endpoint lain ---------- */
 /**
  * HAK AKSES PERAN `upj` — Jurnal Kas Keluar saja (tanpa preset / sumber dana bebas).
- * Boleh: pengaturan/santri/akun/pembagian (baca), jurnal (hanya arah keluar —
+ * Boleh: pengaturan/santri/akun/pembagian (baca), tahun (baca + PILIH TAHUN SENDIRI,
+ *   tidak ikut tahun aktif admin), jurnal (hanya arah keluar —
  * sumber dana bebas, kas khusus maupun Kas/Bank dll.), mutasi (hanya sub kas
  * khusus), kaskus-keluar.
  * Sisanya (dashboard, laporan, rekap, pengguna, saldo-bank, kwitansi, …) ditolak.
@@ -845,7 +890,7 @@ if ($p === 'auth') {
  */
 $AKSES_UPJ = ($PERAN === 'upj');
 
-function upj_endpoint_baca_saja(): array { return ['pengaturan', 'santri', 'akun', 'tahun']; }
+function upj_endpoint_baca_saja(): array { return ['pengaturan', 'santri', 'akun']; }
 
 /** jurnal termasuk lingkup Jurnal Kas Keluar UPJ? (arah keluar + dicatat lewat halaman UPJ — sumber dana bebas) */
 function upj_jurnal_lingkup(array $j): bool {
@@ -857,6 +902,12 @@ function upj_jurnal_lingkup(array $j): bool {
 function upj_otorisasi(string $p, string $method, array $body, ?string $id, array $db): void {
     if (in_array($p, upj_endpoint_baca_saja(), true)) {
         if ($method !== 'GET') { fail('Akun UPJ hanya bisa membaca data ini', 403); }
+        return;
+    }
+    /* tahun: GET = daftar/tahun efektif; POST = pilih TAHUN SENDIRI (tersimpan di
+       baris pengguna, tidak mengubah tahun aktif admin — lihat p=tahun) */
+    if ($p === 'tahun') {
+        if (!in_array($method, ['GET', 'POST'], true)) { fail('Method tidak diizinkan', 405); }
         return;
     }
     if ($p === 'pembagian') {          // 💰 Pembagian Uang Saku = kas khusus keluar
@@ -2827,7 +2878,9 @@ if ($p === 'gdrive') {
 /* =========================================================
  * TAHUN AKTIF (dropdown pojok kanan atas) — data per tahun
  * GET    p=tahun              {aktif, daftar[], periode, tanggal}
- * POST   p=tahun {tahun}      ganti tahun aktif GLOBAL (admin)
+ * POST   p=tahun {tahun}      admin → ganti tahun aktif GLOBAL; akun UPJ → pilih
+ *                             TAHUN SENDIRI (baris pengguna.tahun_upj; tahun aktif
+ *                             global tidak berubah — lihat db_tahun_override_set)
  * ========================================================= */
 if ($p === 'tahun') {
     if ($method === 'GET') {
@@ -2847,10 +2900,34 @@ if ($p === 'tahun') {
         ]);
     }
     if ($method === 'POST') {
-        if ((string)$SESI['peran'] !== 'admin') { fail('Hanya admin yang boleh mengganti tahun aktif', 403); }
         $tahun = (int)($body['tahun'] ?? 0);
         if ($tahun < TAHUN_PERTAMA) { fail('Tahun tidak valid'); }
         if (!in_array($tahun, db_tahun_daftar(), true)) { fail('Tahun tidak tersedia'); }
+
+        if ($PERAN === 'upj') {
+            /* TAHUN SENDIRI akun UPJ — disimpan di baris pengguna, tahun aktif global
+               (milik admin) tidak berubah; sesi ini memakainya lewat override */
+            db_tahun_override_set($tahun);
+            $db = db_load();   // muat ulang: file tahun pilihan UPJ + saldo awal carry-over
+            /* simpan pilihan di baris pengguna SETELAH muat ulang (perubahan memori
+               sebelum reload akan terbuang — lihat db_load) */
+            if (!pengguna_tahun_upj_set($db, (string)($SESI['pengguna_id'] ?? ''), $tahun)) {
+                fail('Akun tidak ditemukan', 404);
+            }
+            db_tahun_siapkan($tahun, $db);   // file tahun baru → disalin identitasnya (sama dgn admin)
+            db_save($db);      // tulis pilihan tahun_upj (db_tahun_siapkan bisa jadi tidak menulis)
+            out([
+                'aktif'   => db_tahun(),
+                'daftar'  => db_tahun_daftar(),
+                'ada'     => db_tahun_ada(),
+                'periode' => db_periode_sekarang($db),
+                'tanggal' => db_tanggal_sekarang($db),
+                'waktu'   => date('c'),
+                'carry'   => isset($db['saldo_awal_tahun']),
+            ]);
+        }
+
+        if ($PERAN !== 'admin') { fail('Hanya admin yang boleh mengganti tahun aktif', 403); }
         db_tahun_set($tahun);
         $db = db_load();   // muat ulang: tahun aktif baru + saldo awal carry-over
         /* tahun baru yang belum ada file-nya → tulis sekarang berisi salinan

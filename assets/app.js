@@ -753,7 +753,12 @@ function terapkanTahun(t) {
     } else if (sel.value !== String(TAHUN_AKTIF)) {
       sel.value = String(TAHUN_AKTIF);
     }
-    sel.hidden = peranUpj();   /* akun UPJ hanya membaca — ganti tahun = admin */
+    /* dropdown tahun tampil untuk admin & akun UPJ — UPJ memilih TAHUN SENDIRI
+       (tersimpan di akunnya, tidak mengubah tahun aktif admin) */
+    sel.hidden = false;
+    sel.title = peranUpj()
+      ? 'Tahun akun UPJ — pilihan sendiri, tidak mengikuti tahun admin'
+      : 'Tahun aktif (data per tahun)';
   }
   if (typeof waliIsiTahun === 'function') waliIsiTahun();   /* dropdown tahun portal wali */
   gambarChipTanggal();
@@ -805,7 +810,7 @@ async function gantiTahun(y) {
     STATE = { page, laporan: {}, iuran: {}, santri: { grup: 'umum' }, jurnal: {}, rekap: {}, mutasi: {}, kwitansi: {}, saldoAkun: {}, suratTagihan: {}, kreditur: {}, kaskusKeluar: {}, rekapSaldo: {}, kepulangan: {} };
     GJ = { list: [], setelan: null, guru: [], jenis: [], akun: null, profil: null, batch: null, insList: [] };
     WALI_RINGKAS = null;
-    toast('Tahun aktif: ' + y);
+    toast((peranUpj() ? 'Tahun akun UPJ: ' : 'Tahun aktif: ') + y);
     await loadHeader();
     await refreshSaldo();
     navigate();
