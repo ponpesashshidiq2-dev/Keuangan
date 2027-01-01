@@ -1182,6 +1182,51 @@ function saldo_awal_bank_efektif(array $db): array {
     return saldo_awal_bank($db);
 }
 
+/**
+ * Pengeluaran yang DICATAT UPJ (halaman Jurnal Kas Keluar UPJ) pada satu tahun —
+ * bukan keluar dari kas admin, tetapi `total`/hitung_saldo sudah terkurangi olehnya
+ * → DITAMBAHKAN KEMBALI ke Saldo CASH, kecuali tarik tunai (tipe=setor-admin /
+ * akun "Tarik Tunai…") yang memang mengurangi kas. Hanya baris yang punya padanan
+ * di `transaksi` yang dihitung supaya tepat sebesar keluaran dari `hitung_saldo`
+ * (tanpa dobel / kurang); baris bank dikecualikan karena sudah ikut kartu bank.
+ * Dipakai saldo_bank_cash (tahun berjalan) & upj_keluar_kumulatif (baris 2
+ * Rekonsiliasi tahun carry-over — efeknya melekat pada saldo awal carry).
+ */
+function upj_keluar_tahun(array $db): float {
+    $bankKanal = array_fill_keys(daftar_bank(), true);
+    $adaTransaksi = [];
+    foreach (($db['transaksi'] ?? []) as $t) {
+        if ((string)($t['ref_tipe'] ?? '') === 'jurnal' && (string)($t['ref'] ?? '') !== '') {
+            $adaTransaksi[(string)$t['ref']] = true;
+        }
+    }
+    $u = 0.0;
+    foreach (($db['jurnal'] ?? []) as $x) {
+        if (($x['arah'] ?? '') !== 'keluar') { continue; }
+        if (isset($bankKanal[(string)($x['jenis_transaksi'] ?? '')])) { continue; }  // baris bank → kartu bank
+        if ((string)($x['pencatat'] ?? '') !== 'upj') { continue; }
+        if ((string)($x['tipe'] ?? '') === 'setor-admin') { continue; }              // tarik tunai dari kas admin
+        if (stripos((string)($x['akun'] ?? ''), 'Tarik Tunai') === 0) { continue; }  // tarik tunai kas khusus
+        if (!isset($adaTransaksi[(string)($x['id'] ?? '')])) { continue; }
+        $u += (float)($x['nominal'] ?? 0);
+    }
+    return $u;
+}
+
+/**
+ * Jumlah pengeluaran dicatat UPJ tahun TAHUN_PERTAMA s/d $tahun (inklusif).
+ * Baris 2 Rekonsiliasi memakainya pada tahun carry-over: efek "dikembalikan ke
+ * Saldo CASH" tahun-tahun lalu sudah melekat di saldo awal carry (Saldo CASH 1 Jan
+ * = Saldo CASH 31 Des), jadi harus ikut dijelaskan — memakai hanya tahun berjalan
+ * membuat Selisih tahun carry-over meleset sebesar total UPJ tahun-tahun lalu.
+ * $tahun < TAHUN_PERTAMA → 0.
+ */
+function upj_keluar_kumulatif(int $tahun): float {
+    $t = 0.0;
+    for ($y = TAHUN_PERTAMA; $y <= $tahun; $y++) { $t += upj_keluar_tahun(db_baca($y)); }
+    return $t;
+}
+
 function hitung_saldo(array $db): array {
     if (isset($db['saldo_awal_tahun']) && is_array($db['saldo_awal_tahun'])) {
         /* tahun > 2026: saldo awal = saldo akhir tahun sebelumnya (carry-over) */
@@ -1268,27 +1313,8 @@ function saldo_bank_cash(array $db): array {
        sebagai kas fisik (setoran menambah, pengeluaran mengurangi Saldo CASH) */
     $kkAwal = saldo_awal_kas_khusus_total($db);
     $kk     = saldo_kas_khusus_total($db);
-    /* pengeluaran yang DICATAT UPJ (halaman Jurnal Kas Keluar UPJ) bukan keluar dari
-       kas admin, tetapi `total` sudah terkurangi olehnya → DITAMBAHKAN KEMBALI, kecuali
-       tarik tunai (tipe=setor-admin / akun "Tarik Tunai…") yang memang mengurangi kas.
-       Hanya baris yang punya padanan di `transaksi` yang dihitung supaya tepat
-       sebesar keluaran dari `hitung_saldo` (tanpa dobel / kurang). */
-    $adaTransaksi = [];
-    foreach (($db['transaksi'] ?? []) as $t) {
-        if ((string)($t['ref_tipe'] ?? '') === 'jurnal' && (string)($t['ref'] ?? '') !== '') {
-            $adaTransaksi[(string)$t['ref']] = true;
-        }
-    }
-    $upjKeluar = 0.0;
-    foreach ($db['jurnal'] as $x) {
-        if (($x['arah'] ?? '') !== 'keluar') { continue; }
-        if (isset($kanal[(string)($x['jenis_transaksi'] ?? '')])) { continue; }  // baris bank → sudah di $bank
-        if ((string)($x['pencatat'] ?? '') !== 'upj') { continue; }
-        if ((string)($x['tipe'] ?? '') === 'setor-admin') { continue; }          // tarik tunai dari kas admin
-        if (stripos((string)($x['akun'] ?? ''), 'Tarik Tunai') === 0) { continue; } // tarik tunai kas khusus
-        if (!isset($adaTransaksi[(string)($x['id'] ?? '')])) { continue; }
-        $upjKeluar += (float)($x['nominal'] ?? 0);
-    }
+    /* pengeluaran DICATAT UPJ → dikembalikan ke Saldo CASH (lihat upj_keluar_tahun) */
+    $upjKeluar = upj_keluar_tahun($db);
     /* RINCIAN Saldo CASH — 5 komponen yang dijumlahkan persis menjadi `Cas` di bawah.
        Dihitung dari baris `transaksi` (basis yang sama dengan hitung_saldo) supaya
        tabel di halaman Saldo Akun Pemasukan selalu pas, bukan menebak. */
@@ -1687,8 +1713,19 @@ function db_saldo_awal_tahun(int $tahun): ?array {
     if (isset($c[$tahun])) { return $c[$tahun]; }
     $prev = db_baca($tahun - 1);
     $bk   = saldo_bank_cash($prev);
+    /* `kas` = pembuka saldo TOTAL tahun berikutnya, dalam bentuk yang dipakai
+       hitung_saldo(): saldo akhir bank + Saldo CASH + saldo awal kas khusus yang
+       nanti DIPOTONG dari `kas` tahun baru (lihat saldo_awal_cash).
+       Rumus ekuivalen: hitung_saldo(prev) + upj_keluar(prev) + (kkAkhir − kkAwal).
+       PENTING: memakai hitung_saldo(prev)['saldo'] mentah membuat Saldo CASH 1 Jan
+       tahun berikutnya meleset sebesar (pengeluaran dicatat UPJ + mutasi kas khusus).
+       Nilai kas khususnya diambil dari db_kas_khusus_saldo_akhir (bukan
+       saldo_kas_khusus_total) supaya persis sama dengan yang akan dikurangi tahun baru. */
+    $bankAkhir = (float)$bk['BRI'] + (float)$bk['BSI'] + (float)$bk['BPD'];
+    $kkAkhir = 0.0;
+    foreach (db_kas_khusus_saldo_akhir($prev) as $baris) { $kkAkhir += array_sum((array)$baris); }
     return $c[$tahun] = [
-        'kas'        => (float)hitung_saldo($prev)['saldo'],
+        'kas'        => $bankAkhir + (float)$bk['Cas'] + $kkAkhir,
         'bank'       => ['BRI' => (float)$bk['BRI'], 'BSI' => (float)$bk['BSI'], 'BPD' => (float)$bk['BPD']],
         'akun'       => db_saldo_akhir_akun($prev),
         'kas_khusus' => db_kas_khusus_saldo_akhir($prev),

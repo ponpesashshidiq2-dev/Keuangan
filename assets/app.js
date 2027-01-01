@@ -3492,28 +3492,31 @@ async function pageSaldoAkun() {
      baris 2 = selisih dasar hitung komponen SALDO AWAL yang ada di baris 3 tapi tidak
      di baris 1 → baris 1 + 2 harus = baris 3, sehingga SELISIH = baris 3 − baris 1 −
      baris 2 = 0 (hijau). Bila ≠ 0 (merah) Jurnal & Buku Kas belum sinkron.
-     Tahun pertama: + saldo awal kas khusus + saldo awal akun pemasukan − saldo awal
-     kas tunai − saldo awal bank.
-     Tahun carry-over: saldo awal akun pemasukan TIDAK dihitung lagi (sudah terkandung
-     di saldo awal efektif kas & saldo awal Laporan), dan saldo awal bank memakai nilai
-     MENTAH pengaturan (saldo_awal_bank_mentah — angka pembuka tahun pertama yang ikut
-     terbawa ke saldo awal carry), bukan saldo awal bank efektif hasil carry. */
+     SATU rumus untuk tahun pertama & tahun carry-over:
+       saldo awal kas khusus (angka pembuka TAHUN PERTAMA) + saldo awal akun pemasukan
+       − saldo awal kas tunai − saldo awal bank (mentah) − pengeluaran dicatat UPJ
+       KUMULATIF + total tarik tunai kas admin.
+     Kenapa angka pembuka tahun pertama & UPJ kumulatif: pada tahun carry-over baris 3
+     sudah memuat saldo awal itu lewat saldo akhir tahun sebelumnya (carry), dan efek
+     "UPJ dikembalikan ke Saldo CASH" tahun-tahun lalu sudah melekat di saldo awal
+     carry — jadi harus ikut dijelaskan; memakai hanya tahun berjalan membuat Selisih
+     carry-over meleset sebesar (UPJ + mutasi kas khusus tahun-tahun lalu). */
   const rekBankTot  = banks.reduce((a, b) => a + (Number(b.saldo) || 0), 0);
   const rekCash     = Number(bk.cash) || 0;
-  const rekAwKk     = Number(bk.kas_khusus_awal) || 0;
+  const rekAwKk     = Number(bk.kas_khusus_awal_pertama ?? bk.kas_khusus_awal) || 0;
   const rekAwAkun   = Number(bk.saldo_awal_akun_pemasukan) || 0;
   const rekAwKas    = Number(bk.saldo_awal_kas_tunai) || 0;
-  const rekAwBank   = banks.reduce((a, b) => a + (Number(b.awal) || 0), 0);
   const rekAwBankMentah = Number(bk.saldo_awal_bank_mentah) || 0;
   const rekCarry    = Number(bk.carry) ? true : false;
   const rekBankCash = rekBankTot + rekCash;                       /* baris 1 */
-  /* baris 2 = selisih dasar hitung − pengeluaran dicatat UPJ yang DITAMBAHKAN kembali
-     ke Saldo CASH (cash naik X → penjelas selisih turun X, supaya baris 1 + 2 = baris 3)
-     + total TARIK TUNAI KAS ADMIN (hanya baris transaksi tipe=setor-admin, tanpa jurnal
-     → mengurangi Saldo CASH tanpa mengurangi Saldo Akhir; bk.tarik_tunai_admin) */
+  /* pengeluaran dicatat UPJ yang DITAMBAHKAN kembali ke Saldo CASH (cash naik X →
+     penjelas selisih turun X, supaya baris 1 + 2 = baris 3) — kumulatif s/d tahun
+     aktif; + total TARIK TUNAI KAS ADMIN (hanya baris transaksi tipe=setor-admin,
+     tanpa jurnal → mengurangi Saldo CASH tanpa mengurangi Saldo Akhir) */
+  const rekUpj        = Number(bk.upj_keluar_kumulatif ?? bk.upj_keluar) || 0;
   const rekTarikAdmin = Number(bk.tarik_tunai_admin) || 0;
-  const rekJelas    = rekAwKk + (rekCarry ? 0 : rekAwAkun) - rekAwKas
-                    - (rekCarry ? rekAwBankMentah : rekAwBank) - upjKeluar
+  const rekJelas    = rekAwKk + rekAwAkun - rekAwKas
+                    - rekAwBankMentah - rekUpj
                     + rekTarikAdmin;   /* baris 2 */
   const rekSalAkhir = rekBankCash + rekJelas;                     /* baris 1 + 2 */
   /* baris 3 = Saldo Akhir SELURUH periode (bk.total_saldo_akhir — tanpa filter tanggal)
@@ -3625,11 +3628,12 @@ async function pageSaldoAkun() {
   </table></div>
   ${upjKeluar ? `<p class="hint muted">Pengeluaran yang dicatat UPJ ${fmt(upjKeluar)} sengaja tidak masuk daftar ini — tidak mengurangi Saldo CASH (lihat kartu Saldo CASH & tabel Rekonsiliasi).</p>` : ''}`;
 
-  const rekRincian2 = (rekCarry
-    ? `saldo awal kas khusus ${fmt(rekAwKk)} − saldo awal kas tunai ${fmt(rekAwKas)} − saldo awal bank (mentah, angka pembuka tahun pertama) ${fmt(rekAwBankMentah)}${upjKeluar ? ` − pengeluaran dicatat UPJ ${fmt(upjKeluar)}` : ''}`
-    : `saldo awal kas khusus ${fmt(rekAwKk)} + saldo awal akun pemasukan ${fmt(rekAwAkun)} − saldo awal kas tunai ${fmt(rekAwKas)} − saldo awal bank ${fmt(rekAwBank)}${upjKeluar ? ` − pengeluaran dicatat UPJ ${fmt(upjKeluar)}` : ''}`)
+  const rekRincian2 =
+    `saldo awal kas khusus (angka pembuka tahun pertama) ${fmt(rekAwKk)} + saldo awal akun pemasukan ${fmt(rekAwAkun)}`
+    + ` − saldo awal kas tunai ${fmt(rekAwKas)} − saldo awal bank (mentah) ${fmt(rekAwBankMentah)}`
+    + (rekUpj ? ` − pengeluaran dicatat UPJ${rekCarry ? ' kumulatif s/d tahun aktif' : ''} ${fmt(rekUpj)}` : '')
     + (rekTarikAdmin ? ` + tarik tunai kas admin ${fmt(rekTarikAdmin)}` : '');
-  const rekCatatan = `Kenapa baris 1 belum sama dengan baris 3: kartu <strong>Bank + CASH</strong> memuat <strong>saldo awal kas tunai</strong> & <strong>saldo awal bank</strong> beserta seluruh mutasi kas — termasuk setoran & pengeluaran <strong>kas khusus</strong> yang seluruhnya dicatat lewat <strong>Cas</strong>, sehingga ikut menambah/mengurangi Saldo CASH — tetapi <strong>tidak</strong> memuat <strong>saldo awal kas khusus</strong> (uang saku, tabungan & tagihan lain — angka pembuka di kolom Data Santri, bukan kas fisik) dan <strong>tidak</strong> memuat <strong>pengeluaran yang dicatat lewat halaman UPJ</strong> (kecuali Tarik Tunai UPJ — nilainya dikembalikan ke Saldo CASH). Kartu <strong>Saldo Akhir</strong> (Laporan Saldo Keuangan) justru memuat <strong>saldo awal akun pemasukan</strong> & <strong>saldo awal kas khusus</strong>.${rekCarry ? ' Pada tahun carry-over, saldo awal akun pemasukan tidak dihitung terpisah karena sudah terkandung di saldo awal carry (Laporan & kas), dan saldo awal bank memakai <strong>nilai mentah</strong> angka pembuka tahun pertama.' : ''} Baris 2 adalah selisih komponen itu: ${rekRincian2} = <strong>${fmt(rekJelas)}</strong>.${rekTarikAdmin ? ` <strong>Tarik tunai kas admin ${fmt(rekTarikAdmin)}</strong> (uang diambil dari kas untuk UPJ) hanya baris transaksi <strong>tanpa jurnal</strong> — mengurangi Saldo CASH (baris 1) tetapi tidak Saldo Akhir (baris 3), jadi ikut dijelaskan di baris 2.` : ''} Baris 1 + 2 = baris 3, jadi <strong>selisihnya 0</strong> — kedua kartu sudah seimbang. Tabel ini selalu memakai <strong>seluruh periode</strong> (baris 3 tidak ikut filter tanggal di bawah) supaya selisihnya nol tepat bila <strong>Jurnal &amp; Buku Kas sinkron</strong>; bila tetap ≠ 0, rincian penyebabnya tertulis tepat di bawah tabel.`;
+  const rekCatatan = `Kenapa baris 1 belum sama dengan baris 3: kartu <strong>Bank + CASH</strong> memuat <strong>saldo awal kas tunai</strong> & <strong>saldo awal bank</strong> beserta seluruh mutasi kas — termasuk setoran & pengeluaran <strong>kas khusus</strong> yang seluruhnya dicatat lewat <strong>Cas</strong>, sehingga ikut menambah/mengurangi Saldo CASH — tetapi <strong>tidak</strong> memuat <strong>saldo awal kas khusus</strong> (uang saku, tabungan & tagihan lain — angka pembuka di kolom Data Santri, bukan kas fisik) dan <strong>tidak</strong> memuat <strong>pengeluaran yang dicatat lewat halaman UPJ</strong> (kecuali Tarik Tunai UPJ — nilainya dikembalikan ke Saldo CASH). Kartu <strong>Saldo Akhir</strong> (Laporan Saldo Keuangan) justru memuat <strong>saldo awal akun pemasukan</strong> & <strong>saldo awal kas khusus</strong>.${rekCarry ? ' Pada tahun carry-over, seluruh komponen SALDO AWAL memakai <strong>angka pembuka tahun pertama</strong> (saldo awal kas khusus, akun pemasukan, kas tunai & bank mentah) karena baris 3 sudah memuatnya lewat saldo akhir tahun sebelumnya (carry), dan <strong>pengeluaran dicatat UPJ dihitung kumulatif</strong> s/d tahun aktif karena efeknya sudah melekat di saldo awal carry.' : ''} Baris 2 adalah selisih komponen itu: ${rekRincian2} = <strong>${fmt(rekJelas)}</strong>.${rekTarikAdmin ? ` <strong>Tarik tunai kas admin ${fmt(rekTarikAdmin)}</strong> (uang diambil dari kas untuk UPJ) hanya baris transaksi <strong>tanpa jurnal</strong> — mengurangi Saldo CASH (baris 1) tetapi tidak Saldo Akhir (baris 3), jadi ikut dijelaskan di baris 2.` : ''} Baris 1 + 2 = baris 3, jadi <strong>selisihnya 0</strong> — kedua kartu sudah seimbang. Tabel ini selalu memakai <strong>seluruh periode</strong> (baris 3 tidak ikut filter tanggal di bawah) supaya selisihnya nol tepat bila <strong>Jurnal &amp; Buku Kas sinkron</strong>; bila tetap ≠ 0, rincian penyebabnya tertulis tepat di bawah tabel.`;
 
   const kartuBank = [
     ...banks.map(b => `
@@ -3818,14 +3822,11 @@ async function pageSaldoAkun() {
       [2, 'Penjelas selisih', rekJelas],
       [3, 'Saldo Akhir (seluruh periode — Laporan Saldo)', rekBaris3],
       ['Selisih (harus 0)', rekSelisih],
-      ['rincian baris 2: saldo awal kas khusus', rekAwKk],
-      ...(rekCarry
-        ? [['rincian baris 2: - saldo awal kas tunai', -rekAwKas],
-           ['rincian baris 2: - saldo awal bank (mentah, angka pembuka tahun pertama)', -rekAwBankMentah]]
-        : [['rincian baris 2: saldo awal akun pemasukan', rekAwAkun],
-           ['rincian baris 2: - saldo awal kas tunai', -rekAwKas],
-           ['rincian baris 2: - saldo awal bank', -rekAwBank]]),
-      ['rincian baris 2: - pengeluaran dicatat UPJ (dikembalikan ke Saldo CASH)', -upjKeluar],
+      ['rincian baris 2: saldo awal kas khusus (angka pembuka tahun pertama)', rekAwKk],
+      ['rincian baris 2: saldo awal akun pemasukan', rekAwAkun],
+      ['rincian baris 2: - saldo awal kas tunai', -rekAwKas],
+      ['rincian baris 2: - saldo awal bank (mentah)', -rekAwBankMentah],
+      ['rincian baris 2: - pengeluaran dicatat UPJ (dikembalikan ke Saldo CASH' + (rekCarry ? ', kumulatif s/d tahun aktif' : '') + ')', -rekUpj],
       ['rincian baris 2: + tarik tunai kas admin (transaksi tanpa jurnal)', rekTarikAdmin],
       ...rekPen.flatMap((p, i) => [
         ['penyebab selisih ' + (i + 1) + ': ' + p.ket + (p.jumlah ? ' (' + p.jumlah + ' baris)' : ''), p.nilai],

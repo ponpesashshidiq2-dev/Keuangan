@@ -6730,6 +6730,10 @@ if ($p === 'saldo-bank') {
             /* pengeluaran dicatat UPJ yang TIDAK mengurangi Saldo CASH — komponen
                Rekonsiliasi (baris "Penjelas selisih") di halaman Saldo Akun Pemasukan */
             'upj_keluar' => $s['upj_keluar'],
+            /* versi KUMULATIF (tahun pertama s/d tahun aktif) — baris 2 Rekonsiliasi
+               tahun carry-over: efek "dikembalikan ke Saldo CASH" tahun-tahun lalu sudah
+               melekat di saldo awal carry, jadi harus ikut dijelaskan (lihat upj_keluar_kumulatif) */
+            'upj_keluar_kumulatif' => upj_keluar_kumulatif(db_tahun()),
             /* rincian 5 baris kartu Saldo CASH (awal + masuk + tarik bank − admin − tarik UPJ = cash) */
             'rincian_cash' => $s['rincian_cash'],
             /* saldo riil 3 akun kas khusus — hanya tampilan (uang santri); mutasinya
@@ -6738,6 +6742,10 @@ if ($p === 'saldo-bank') {
             /* saldo awal kas khusus (kolom Data Santri) — dikurangi saat membentuk
                `cash`, dipakai tabel Rekonsiliasi di halaman Saldo Akun Pemasukan */
             'kas_khusus_awal' => $s['kas_khusus_awal'],
+            /* saldo awal kas khusus TAHUN PERTAMA — baris 2 Rekonsiliasi selalu memakai
+               angka pembuka ini (bukan nilai carry tahun berjalan) karena baris 3 tahun
+               carry-over sudah memuat saldo awal itu lewat saldo akhir tahun sebelumnya */
+            'kas_khusus_awal_pertama' => saldo_awal_kas_khusus_total(db_baca(TAHUN_PERTAMA)),
             'riwayat' => $riwayat,
             /* tarik tunai yang dilakukan pengguna UPJ (lihat catatan di atas) */
             'riwayat_upj' => $riwayatUpj,
