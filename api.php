@@ -3656,13 +3656,16 @@ if ($p === 'jurnal') {
             }
             if ($nama === '') { fail('Nama wajib diisi'); }
 
-            /* validasi setoran kas khusus — akun wajib dari daftar kas khusus, nominal > 0 */
+            /* validasi setoran — akun kas khusus (uang saku/tabungan/tagihan lain) ATAU
+               akun pemasukan lain pilihan user (infaq, wakaf, qurban, dst) — nominal > 0 */
             $kkSiap = [];
             foreach ($kaskus as $k) {
                 $ka = is_array($k) ? trim((string)($k['akun'] ?? '')) : '';
                 $kn = (is_array($k) && isset($k['nominal'])) ? (float)$k['nominal'] : 0;
-                if (!in_array($ka, kas_khusus_akun_list(), true)) { fail('Akun kas khusus tidak valid'); }
-                if ($kn <= 0) { fail('Nominal kas khusus harus > 0'); }
+                if (!in_array($ka, kas_khusus_akun_list(), true) && !in_array($ka, akun_pemasukan_list($db), true)) {
+                    fail('Akun pemasukan tidak valid');
+                }
+                if ($kn <= 0) { fail('Nominal setoran harus > 0'); }
                 $kkSiap[] = ['akun' => $ka, 'nominal' => $kn];
             }
 
@@ -6972,9 +6975,13 @@ if ($p === 'saldo-bank') {
  *  Surat Tagihan: sisa > 0, cicilan belum jatuh tempo (jatuh_tanggal > hari ini)
  *  dikecualikan, nilai per baris = tampil_sisa (angsur bulan berjalan bila ada
  *  jadwal), + baris Tagihan Lain dari saldo kas minus bila barisnya tidak ada.
- *  Dipakai p=surat-tagihan DAN blok kekurangan kwitansi BKM supaya angka di
- *  ketiga dokumen selalu sama. */
-function tagihan_jatuh_tempo_rows(array $db, string $sid, string $namaSantri): array {
+ *  Dipakai p=surat-tagihan DAN blok kekurangan kwitansi BKM supaya barisnya sama.
+ *  $bulan (opsional, "YYYY-MM") — hanya utk kwitansi: baris berperiode selain
+ *  bulan itu dilewati supaya kekurangan tampil TAGIHAN BULAN BERJALAN, bukan
+ *  akumulasi setahun; tagihan tanpa periode & Tagihan Lain (bukan tagihan
+ *  bulanan — nilainya dari saldo kas) tetap ikut. Surat Tagihan tanpa $bulan
+ *  tetap memakai seluruh sisa jatuh tempo. */
+function tagihan_jatuh_tempo_rows(array $db, string $sid, string $namaSantri, ?string $bulan = null): array {
     $bayarPer = [];
     foreach ($db['pembayaran'] as $pb) {
         $tid = (string)($pb['tagihan_id'] ?? '');
@@ -6984,6 +6991,12 @@ function tagihan_jatuh_tempo_rows(array $db, string $sid, string $namaSantri): a
     $rows = [];
     $adaTl = false;
     $hariIniS = date('Y-m-d');
+    /* tahun & bulan berjalan KALENDER (surat bertanggal hari ini) — baris
+       SEBELUM bulan berjalan = TUNGGAKAN; periode tahun lain ditahunkan pada
+       label supaya tunggakan lama (mis. "SPP Januari 2026") tak terbaca
+       seolah tagihan tahun berjalan */
+    $tahunAktif  = (int)date('Y');
+    $pBerjalan   = date('Y-m');
     foreach ($db['tagihan'] as $t) {
         if ((string)($t['santri_id'] ?? '') !== $sid) { continue; }
         $sisa = max(0.0, (float)($t['nominal'] ?? 0) - ($bayarPer[(string)$t['id']] ?? 0.0));
@@ -6994,21 +7007,38 @@ function tagihan_jatuh_tempo_rows(array $db, string $sid, string $namaSantri): a
         $jn = find_by_id($db['jenis_tagihan'], (string)($t['jenis_id'] ?? ''));
         $namaJenis = $jn ? (string)$jn['nama'] : 'Tagihan';
         $periode   = (string)($t['periode'] ?? '');
+        /* cakupan surat = bulan berjalan + tunggakan lama — tagihan bulan
+           MENDATANG (periode setelah bulan berjalan) belum ditagih, dilewati
+           (hanya utk surat; kwitansi dgn $bulan sudah tersaring bulan tsb) */
+        if ($bulan === null && $periode !== '' && $periode > $pBerjalan) { continue; }
         /* label bulanan: "Infaq Wajib September" — sisanya nama jenis saja */
         $label = tagihan_label($jn, $periode);
+        /* periode tahun lain → tahun ikut ditulis ("SPP Januari 2026") supaya
+           tagihan tahun lama tak tertukar dgn tagihan tahun berjalan */
+        $thnPer = preg_match('/^(\d{4})/', $periode, $mP) ? (int)$mP[1] : 0;
+        if ($thnPer && $thnPer !== $tahunAktif) { $label .= ' ' . $thnPer; }
+        /* baris sebelum bulan berjalan = tunggakan (tetap ditagih, ditandai di surat) */
+        $tunggakan = $periode !== '' && $periode < $pBerjalan;
         $dibayar = (float)($t['nominal'] ?? 0) - $sisa;
+        $isTl = ($jn && strtolower((string)($jn['key'] ?? '')) === 'tagihan_lain')
+             || strtolower($namaJenis) === 'tagihan lain';
+        /* saring tagihan bulanan ke bulan acuan ($bulan) — sisa bulan-bulan lain
+           (akumulasi tahun berjalan) TIDAK ikut; tagihan tanpa periode & Tagihan
+           Lain tetap ditagih karena bukan tagihan bulanan */
+        if ($bulan !== null && !$isTl
+            && preg_match('/^\d{4}-\d{2}$/', $periode) && $periode !== $bulan) { continue; }
         $rows[] = [
             'label'     => $label,
             'jenis'     => $namaJenis,
             'periode'   => $periode,
+            'tunggakan' => $tunggakan,
             'nominal'   => (float)($t['nominal'] ?? 0),
             'dibayar'   => $dibayar,
             'sisa'      => $sisa,
             'tampil_sisa' => tagihan_tampil_sisa($db, $t),
             'status'    => $dibayar <= 0 ? 'belum' : ($dibayar >= (float)$t['nominal'] ? 'lunas' : 'sebagian'),
         ];
-        if (($jn && strtolower((string)($jn['key'] ?? '')) === 'tagihan_lain')
-            || strtolower($namaJenis) === 'tagihan lain') { $adaTl = true; }
+        if ($isTl) { $adaTl = true; }
     }
     /* Tagihan Lain dari saldo MINUS kas — tampil walau baris tagihannya belum pernah dibuat
        (baris TL hanya tercipta saat Generate; jalur saldo/jurnal hanya memperbarui baris yang ada) */
@@ -7025,6 +7055,7 @@ function tagihan_jatuh_tempo_rows(array $db, string $sid, string $namaSantri): a
                 'label'   => $jnTl ? (string)$jnTl['nama'] : 'Tagihan Lain',
                 'jenis'   => $jnTl ? (string)$jnTl['nama'] : 'Tagihan Lain',
                 'periode' => db_periode_sekarang($db),
+                'tunggakan' => false,      /* baris sintetis = saldo terkini (bukan sisa lama) */
                 'nominal' => $utangTl,
                 'dibayar' => 0.0,
                 'sisa'    => $utangTl,
@@ -7330,14 +7361,17 @@ if ($p === 'kwitansi') {
             unset($g);
         }
 
-        /* kekurangan biaya pendidikan — sisa JATUH TEMPO santri, aturan baris
-           sama persis dgn Surat Tagihan (tagihan_jatuh_tempo_rows) supaya angka
-           di kwitansi = angka di surat tagihan; dikelompok per nama jenis */
+        /* kekurangan biaya pendidikan — sisa JATUH TEMPO santri pada BULAN
+           BERJALAN kwitansi (bulan pada tanggal BKM, bukan akumulasi setahun),
+           aturan baris sama persis dgn Surat Tagihan (tagihan_jatuh_tempo_rows)
+           dgn tambahan $bulan; dikelompok per nama jenis */
         foreach ($groups as &$gK) {
             $sidK = (string)($gK['santri_id'] ?? '');
             if ($sidK === '') { continue; }
             $namaK = isset($santriById[$sidK]) ? (string)$santriById[$sidK]['nama'] : (string)$gK['nama'];
-            $resK  = tagihan_jatuh_tempo_rows($db, $sidK, $namaK);
+            /* bulan acuan = bulan tanggal kwitansi; tanggal kosong/tak lazim → bulan acuan sistem */
+            $bulanK = preg_match('/^(\d{4}-\d{2})/', (string)$gK['tanggal'], $mBk) ? $mBk[1] : db_periode_sekarang($db);
+            $resK  = tagihan_jatuh_tempo_rows($db, $sidK, $namaK, $bulanK);
             $perK  = [];
             foreach ($resK['rows'] as $rK) {
                 $nmK = (string)$rK['jenis'];

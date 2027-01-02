@@ -967,6 +967,10 @@ window.closeModal = closeModal;
 let JLIST = [], JSANTRI = [], JCUSTOM = [], JCUR = null, JEDIT = null, JAKUN = { pemasukan: [], pengeluaran: [], peta: {} }, JTAGIHAN = [], JNANTI = [], JPILIH = new Set(), JKASKUS = [], JLUNAS = 0, JEMPTY = '', JNOM_AUTO = false, JNO_AUTO = false, JKREDITUR = [], JSINKRON = null, JAKUN_PREV = '';
 /* nominal per tagihan di keranjang yang diedit manual (cicil/ nominal kurang dari sisa) — key = tagihan_id */
 let JNOM_OVR = {};
+/* sakelar chip "Tagihan Bulan Berikutnya" — aktif → tagihan berstatus BELUM JATUH TEMPO
+   (JNANTI: periode depan / jatuh_tanggal masih masa depan) boleh dicentang & ikut masuk
+   keranjang untuk dibayar sekarang. Saat mati pilihan periode depan otomatis dibuang. */
+let JNANTI_ON = false;
 /* bukti jurnal: foto transfer (kas masuk), foto nota & tanda tangan penerima (kas keluar) */
 let JB64 = { transfer: '', nota: '', ttd: '' };
 let JHAPUS = { transfer: false, nota: false, ttd: false };
@@ -1244,7 +1248,7 @@ function keranjangMuat() {
 function keranjangSimpan() {
   try {
     if (!JCUR || (!JPILIH.size && !JKASKUS.length)) { localStorage.removeItem(KER_KEY); return null; }
-    const items = JTAGIHAN.filter(t => JPILIH.has(t.id)).map(t => ({
+    const items = JTAGIHAN.concat(JNANTI).filter(t => JPILIH.has(t.id)).map(t => ({
       id: t.id, label: `${t.jenis} • ${periodeLabel(t.periode)}`, sisa: Number(t.sisa) || 0,
       tampil: tampilSisa(t),
       /* nominal hasil edit manual (cicil) ikut disimpan di draf — null bila memakai nilai tampil */
@@ -1710,6 +1714,8 @@ async function pageJurnal() {
           <button type="button" class="chip" data-kk="Uang Saku">🪙 Setor Uang Saku</button>
           <button type="button" class="chip" data-kk="Tabungan">🏦 Setor Tabungan</button>
           <button type="button" class="chip" data-kk="Tagihan Lain-lain">📄 Setor Tagihan Lain</button>
+          <button type="button" class="chip" data-kk-free>💰 Akun Pemasukan Lain</button>
+          <button type="button" class="chip" id="j-nanti-chip" hidden>📅 Tagihan Bulan Berikutnya</button>
         </div>
         <div class="keranjang-box" id="j-keranjang" hidden>
           <div class="keranjang-head">
@@ -1867,6 +1873,7 @@ async function pageJurnal() {
     /* mode riwayat (menu Jurnal Kas) — form tidak dirender, seluruh setup form dilewati */
   } else if (masuk) {
     JPILIH = new Set(); JKASKUS = []; JTAGIHAN = []; JNANTI = []; JLUNAS = 0; JEMPTY = ''; JNOM_OVR = {};
+    JNANTI_ON = false;
     if (!JEDIT) JNOM_AUTO = false;
     jurnalAkunSelect('masuk', '');
     if (!JEDIT) jurnalPasangPreset('masuk');
@@ -1887,7 +1894,10 @@ async function pageJurnal() {
       if (JNOM_OVR[t.id] === undefined || !(o > 0)) return dasar;
       return Math.min(o, sisa);
     };
-    const totalPilih = () => JTAGIHAN.filter(t => JPILIH.has(t.id)).reduce((a, t) => a + nomTagihan(t), 0);
+    /* daftar tagihan yang BOLEH dipilih sekarang — tagihan jatuh tempo + (bila sakelar
+       "Tagihan Bulan Berikutnya" aktif) tagihan periode berikutnya yang belum jatuh tempo */
+    const daftarAktif = () => JNANTI_ON ? JTAGIHAN.concat(JNANTI) : JTAGIHAN;
+    const totalPilih = () => daftarAktif().filter(t => JPILIH.has(t.id)).reduce((a, t) => a + nomTagihan(t), 0);
     const totalKer = () => totalPilih() + JKASKUS.reduce((a, x) => a + (Number(x.nominal) || 0), 0);
 
     const jurnalHint = () => {
@@ -1896,10 +1906,10 @@ async function pageJurnal() {
       } else if (JPILIH.size > 0 || JKASKUS.length) {
         const bagian = [];
         if (JPILIH.size) bagian.push(`<strong>${JPILIH.size} tagihan</strong>`);
-        if (JKASKUS.length) bagian.push(`<strong>${JKASKUS.length} kas khusus</strong>`);
-        $('#j-hint').innerHTML = `✔ ${bagian.join(' + ')} dipilih — total <strong>${fmt(totalKer())}</strong>. <strong>Nominal tiap tagihan bisa diedit</strong> di kerangjang bila bayar sebagian (cicil). Akun tiap tagihan otomatis mengikuti jenis tagihannya; setoran kas khusus masuk ke akunnya sendiri. Klik <strong>Entry</strong> untuk menerbitkan <strong>satu nomor BKM</strong> & menandai tagihan terbayar.`;
+        if (JKASKUS.length) bagian.push(`<strong>${JKASKUS.length} setoran</strong>`);
+        $('#j-hint').innerHTML = `✔ ${bagian.join(' + ')} dipilih — total <strong>${fmt(totalKer())}</strong>. <strong>Nominal tiap tagihan bisa diedit</strong> di kerangjang bila bayar sebagian (cicil). Akun tiap tagihan otomatis mengikuti jenis tagihannya; setoran kas khusus &amp; akun pemasukan lain masuk ke akunnya masing-masing. Klik <strong>Entry</strong> untuk menerbitkan <strong>satu nomor BKM</strong> & menandai tagihan terbayar.`;
       } else if (JCUR) {
-        $('#j-hint').innerHTML = `Centang tagihan di atas untuk entry sekaligus (boleh lebih dari satu), atau isi <strong>Jenis Tagihan</strong> + nominal untuk satu per satu. Nama di luar data santri juga tetap bisa.`;
+        $('#j-hint').innerHTML = `Centang tagihan di atas untuk entry sekaligus (boleh lebih dari satu), atau isi <strong>Jenis Tagihan</strong> + nominal untuk satu per satu. Nama di luar data santri juga tetap bisa. Chip <strong>📅 Tagihan Bulan Berikutnya</strong> membuka tagihan periode depan supaya bisa dibayar lebih awal, chip <strong>💰 Akun Pemasukan Lain</strong> untuk penerimaan di luar tagihan (infak, wakaf, qurban, …).`;
       } else {
         const v = $('#j-nama').value.trim();
         $('#j-hint').textContent = v ? 'Nama tidak ada di data santri — kas masuk manual: isi nominal & akun, lalu Entry.' : '';
@@ -1925,7 +1935,7 @@ async function pageJurnal() {
           </div>`).join('');
         const tagHtml = k.items.map(i => {
           const sisa = Number(i.sisa) || 0;
-          const tFresh = JTAGIHAN.find(x => x.id === i.id);
+          const tFresh = daftarAktif().find(x => x.id === i.id);
           const tampil = tFresh ? tampilSisa(tFresh)
             : (i.tampil !== undefined && i.tampil !== null ? Number(i.tampil) : sisa);
           const def = tampil > 0 ? tampil : sisa;
@@ -1962,7 +1972,7 @@ async function pageJurnal() {
            supaya fokus/kursor di input tidak hilang */
         $$('#ker-list .ker-nom-in').forEach(inp => {
           const tid = inp.dataset.tid;
-          const t = JTAGIHAN.find(x => x.id === tid);
+          const t = daftarAktif().find(x => x.id === tid);
           const sisa = t ? (Number(t.sisa) || 0) : 0;
           const def = t ? (tampilSisa(t) || sisa) : 0;
           const tandai = (beda) => {
@@ -2001,7 +2011,7 @@ async function pageJurnal() {
       const nilai = totalKer();
       const nT = JPILIH.size, nKk = JKASKUS.length;
       const tot = $('#ker-total');
-      if (tot) tot.innerHTML = `<strong>${nT} tagihan${nKk ? ` + ${nKk} kas khusus` : ''}</strong> • total <strong class="pos">${fmt(nilai)}</strong>`;
+      if (tot) tot.innerHTML = `<strong>${nT} tagihan${nKk ? ` + ${nKk} setoran` : ''}</strong> • total <strong class="pos">${fmt(nilai)}</strong>`;
       const nom = $('#j-nom');
       if (nom && nom.readOnly) { nom.value = nilai; JNOM_AUTO = true; }
       const tt = $('#j-tagihan-total');
@@ -2019,14 +2029,23 @@ async function pageJurnal() {
       $$('#j-preset-row .chip').forEach(c => { c.disabled = adaKer && (c.dataset.preset || '') !== ''; });
       const kkRow = $('#j-kaskus-row');
       if (kkRow) kkRow.hidden = !JCUR || !!STATE.jurnal.preset || !!JEDIT;
+      /* chip "Tagihan Bulan Berikutnya" — hanya bila santri punya tagihan belum jatuh tempo */
+      const cNanti = $('#j-nanti-chip');
+      if (cNanti) {
+        if (!JNANTI.length) JNANTI_ON = false;
+        cNanti.hidden = !JNANTI.length;
+        cNanti.classList.toggle('on', JNANTI_ON);
+        cNanti.textContent = JNANTI_ON ? '📅 Sembunyikan Tagihan Berikutnya' : '📅 Tagihan Bulan Berikutnya';
+      }
       $('#j-nom').readOnly = adaKer;
       if (adaKer) { $('#j-nom').value = totalKer(); JNOM_AUTO = true; }
       const tt = $('#j-tagihan-total');
       if (tt) tt.textContent = n ? `${n} tagihan • ${fmt(totalPilih())}` : (JTAGIHAN.length ? `${JTAGIHAN.length} tagihan tersedia` : '');
       const all = $('#j-pilih-semua');
       if (all) {
-        all.checked = JTAGIHAN.length > 0 && n === JTAGIHAN.length;
-        all.indeterminate = n > 0 && n < JTAGIHAN.length;
+        const nAktif = daftarAktif().length;
+        all.checked = nAktif > 0 && n === nAktif;
+        all.indeterminate = n > 0 && n < nAktif;
       }
       renderKeranjang();
       jurnalHint();
@@ -2040,10 +2059,13 @@ async function pageJurnal() {
         const sisa = Number(t.sisa) || 0;
         const dasar = tampilSisa(t) || sisa;
         const o = Number(JNOM_OVR[t.id]);
-        const ubah = !nanti && JNOM_OVR[t.id] !== undefined && o > 0;
+        /* tagihan jatuh tempo selalu bisa dipilih; tagihan periode depan hanya bila
+           sakelar "Tagihan Bulan Berikutnya" aktif (JNANTI_ON) */
+        const bisa = !nanti || JNANTI_ON;
+        const ubah = bisa && JNOM_OVR[t.id] !== undefined && o > 0;
         return `
-        <label class="tagihan-item${nanti ? ' ti-nanti' : ''}${ubah ? ' ti-cicil' : ''}">
-          ${nanti ? '' : `<input type="checkbox" data-tid="${esc(t.id)}" ${JPILIH.has(t.id) ? 'checked' : ''}>`}
+        <label class="tagihan-item${nanti ? ' ti-nanti' : ''}${nanti && JNANTI_ON ? ' nanti-bisa' : ''}${ubah ? ' ti-cicil' : ''}">
+          ${bisa ? `<input type="checkbox" data-tid="${esc(t.id)}" ${JPILIH.has(t.id) ? 'checked' : ''}>` : ''}
           <span class="ti-periode">${periodeLabel(t.periode)}</span>
           <span class="ti-nama">${esc(t.jenis)}${t.status === 'sebagian' ? ' <span class="badge sebagian" style="font-size:10px">Sebagian</span>' : ''}${ubah ? ' <span class="badge" style="font-size:10px;background:#fef9c3;color:#854d0e">Cicil</span>' : ''}${nanti ? (t.jatuh_tanggal ? ` <span class="badge cuti" style="font-size:10px">${tglLabel(t.jatuh_tanggal)}</span>` : ' <span class="badge cuti" style="font-size:10px">Berikutnya</span>') : ''}</span>
           <span class="ti-nilai">${ubah ? `<s class="ti-sisa">${fmt(dasar)}</s> ${fmt(o)}` : fmt(dasar)}</span>
@@ -2065,7 +2087,9 @@ async function pageJurnal() {
           ? JTAGIHAN.map(t => item(t, false)).join('')
           : `<div class="tagihan-empty">Belum ada tagihan jatuh tempo s/d ${periodeLabel(thisMonth())}.</div>`)
         + (JNANTI.length
-          ? `<div class="tagihan-next">⏱ Belum jatuh tempo — belum bisa di-entry sekarang:</div>` + JNANTI.map(t => item(t, true)).join('')
+          ? `<div class="tagihan-next">${JNANTI_ON
+              ? '⏱ Belum jatuh tempo / periode berikutnya — <strong>boleh dibayar sekarang</strong>, centang untuk masuk keranjang:'
+              : '⏱ Belum jatuh tempo — belum bisa di-entry sekarang (aktifkan chip <strong>Tagihan Bulan Berikutnya</strong> di bawah untuk membayarnya):'}</div>` + JNANTI.map(t => item(t, true)).join('')
           : '');
       $$('#j-tagihan-list input[type="checkbox"]').forEach(c => c.onchange = () => {
         if (c.checked) JPILIH.add(c.dataset.tid);
@@ -2075,7 +2099,7 @@ async function pageJurnal() {
     };
 
     $('#j-pilih-semua').onchange = (e) => {
-      if (e.target.checked) JTAGIHAN.forEach(t => JPILIH.add(t.id));
+      if (e.target.checked) daftarAktif().forEach(t => JPILIH.add(t.id));
       else { JPILIH.clear(); JNOM_OVR = {}; }
       renderTagihan();
       sinkronMode();
@@ -2089,6 +2113,7 @@ async function pageJurnal() {
       if (jurnalAkunKreditur()) {
         JCUR = null;
         JPILIH = new Set(); JKASKUS = []; JTAGIHAN = []; JNANTI = []; JNOM_OVR = {};
+        JNANTI_ON = false;
         if (boxEl) boxEl.hidden = true;
         jurnalTagihanSelect(null, null);
         if (!JEDIT) isiNomOtomatis('');
@@ -2107,6 +2132,7 @@ async function pageJurnal() {
       }
       JCUR = s || null;
       JPILIH = new Set(); JKASKUS = []; JTAGIHAN = []; JNANTI = []; JNOM_OVR = {};
+      JNANTI_ON = false;
       if (boxEl) boxEl.hidden = true;
       /* kas khusus (uang saku/tabungan/tagihan lain): tagihan iuran tidak relevan —
          kelas & santri_id tetap terisi, tapi daftar tagihan & Jenis Tagihan tidak dimunculkan */
@@ -2154,8 +2180,11 @@ async function pageJurnal() {
           /* pulihkan draf keranjang utk santri ini (tagihan yg sudah lunas dibuang otomatis) */
           const kerK = keranjangMuat();
           if (kerK && String(kerK.santri_id) === String(s.id)) {
-            const ada = new Set(JTAGIHAN.map(t => t.id));
-            JPILIH = new Set((kerK.items || []).map(i => i.id).filter(id => ada.has(id)));
+            const idKer = (kerK.items || []).map(i => i.id);
+            /* draf memuat tagihan periode depan → sakelar "Tagihan Bulan Berikutnya" ikut nyala */
+            if (idKer.some(id => JNANTI.some(t => t.id === id))) JNANTI_ON = true;
+            const ada = new Set(daftarAktif().map(t => t.id));
+            JPILIH = new Set(idKer.filter(id => ada.has(id)));
             /* nominal hasil edit (cicil) ikut dipulihkan dari draf */
             JNOM_OVR = {};
             (kerK.items || []).forEach(i => {
@@ -2238,11 +2267,10 @@ async function pageJurnal() {
       sinkronMode();
     };
 
-    /* setoran kas khusus (uang saku/tabungan/tagihan lain) sebagai item keranjang */
-    $$('#j-kaskus-row .chip').forEach(c => c.onclick = () => {
-      const akun = c.dataset.kk;
+    /* setoran (kas khusus & akun pemasukan lain) sebagai item keranjang */
+    const tambahSetoran = (akun, judul) => {
       if (STATE.jurnal.preset || !JCUR) return toast('Pilih nama santri dulu', 'error');
-      openModal('🪙 Setor ' + akun, `
+      openModal(judul, `
         <div class="field"><label>Nominal Setor (Rp)</label>
           <input type="number" id="kk-nom" min="1" step="1000" placeholder="0" style="width:100%"></div>
         <p class="muted" style="font-size:12px;margin:8px 0 0">Menambah saldo <strong>${esc(akun)}</strong> milik <strong>${esc(JCUR.nama)}</strong> — masuk keranjang & jadi satu nomor BKM dengan tagihan iuran.</p>`,
@@ -2259,7 +2287,59 @@ async function pageJurnal() {
       const okBtn = $('#kk-ok'); if (okBtn) okBtn.onclick = ok;
       const inp = $('#kk-nom');
       if (inp) { inp.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); ok(); } }; inp.focus(); }
-    });
+    };
+    $$('#j-kaskus-row .chip[data-kk]').forEach(c => c.onclick = () => tambahSetoran(c.dataset.kk, '🪙 Setor ' + c.dataset.kk));
+
+    /* akun pemasukan SELAIN tagihan (Infaq & Shodaqoh, Wakaf Masjid, Qurban, Orang Tua Asuh,
+       dst) — akun terikat pemetaan tagihan iuran & akun sistem kas khusus tidak ditawarkan,
+       karena keduanya sudah punya jalur sendiri (centang tagihan / chip setoran di atas) */
+    const bAkunFree = $('#j-kaskus-row .chip[data-kk-free]');
+    if (bAkunFree) bAkunFree.onclick = () => {
+      if (STATE.jurnal.preset || !JCUR) return toast('Pilih nama santri dulu', 'error');
+      const A = JAKUN || {};
+      const peta = A.peta || {};
+      const kini = (n) => peta[n] || n;                       /* nama setelah rename */
+      const terikat = new Set((A.terikat || []).map(kini));
+      const sistem  = new Set((A.sistem  || []).map(kini));
+      const opsi = (A.pemasukan || []).filter(a => !terikat.has(a) && !sistem.has(a));
+      if (!opsi.length) return toast('Tidak ada akun pemasukan lain yang tersedia', 'error');
+      openModal('💰 Setor Akun Pemasukan Lain', `
+        <div class="field"><label>Akun Pemasukan</label>
+          <select id="kkf-akun" style="width:100%">${opsi.map(a => `<option value="${esc(a)}">${esc(a)}</option>`).join('')}</select></div>
+        <div class="field" style="margin-top:9px"><label>Nominal Setor (Rp)</label>
+          <input type="number" id="kkf-nom" min="1" step="1000" placeholder="0" style="width:100%"></div>
+        <p class="muted" style="font-size:12px;margin:8px 0 0">Penerimaan di luar tagihan iuran atas nama <strong>${esc(JCUR.nama)}</strong> — masuk keranjang & dicatat pada satu nomor BKM yang sama.</p>`,
+        `<button class="btn" id="kk-batal">Batal</button><button class="btn btn-primary" id="kk-ok">✔ Tambah ke Keranjang</button>`);
+      const batal = $('#kk-batal'); if (batal) batal.onclick = closeModal;
+      const ok = () => {
+        const akun = $('#kkf-akun').value || '';
+        const v = Number($('#kkf-nom').value);
+        if (!akun) return toast('Pilih akun pemasukan dulu', 'error');
+        if (!(v > 0)) return toast('Nominal harus lebih dari 0', 'error');
+        JKASKUS.push({ akun, nominal: v });
+        closeModal();
+        sinkronMode();
+        toast(`Setor ${akun} ${fmt(v)} masuk keranjang`);
+      };
+      const okBtn = $('#kk-ok'); if (okBtn) okBtn.onclick = ok;
+      const inp = $('#kkf-nom');
+      if (inp) { inp.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); ok(); } }; inp.focus(); }
+    };
+
+    /* sakelar "Tagihan Bulan Berikutnya" — tagihan periode depan / belum jatuh tempo boleh
+       dicentang & ikut masuk keranjang; dimatikan lagi → pilihan periode depan dibuang */
+    const bNanti = $('#j-nanti-chip');
+    if (bNanti) bNanti.onclick = () => {
+      JNANTI_ON = !JNANTI_ON;
+      if (!JNANTI_ON) {
+        JNANTI.forEach(t => { JPILIH.delete(t.id); delete JNOM_OVR[t.id]; });
+        toast('Tagihan periode berikutnya tidak lagi bisa dipilih');
+      } else {
+        toast(`${JNANTI.length} tagihan belum jatuh tempo kini bisa dicentang`);
+      }
+      renderTagihan();
+      sinkronMode();
+    };
 
     /* pulihkan draf sesi sebelumnya — nama santri & tagihan terpilih kembali otomatis */
     if (!JEDIT) {
@@ -2303,9 +2383,11 @@ async function pageJurnal() {
       }
 
       if (JPILIH.size > 0 || JKASKUS.length > 0) {
-        const dipilih = JTAGIHAN.filter(t => JPILIH.has(t.id));
+        /* sama persis dgn isi draf keranjang (keranjangSimpan) — tagihan jatuh tempo
+           + tagihan periode depan bila sakelar "Tagihan Bulan Berikutnya" aktif */
+        const dipilih = JTAGIHAN.concat(JNANTI).filter(t => JPILIH.has(t.id));
         const kaskus = JKASKUS.map(x => ({ akun: x.akun, nominal: Number(x.nominal) }));
-        if (kaskus.some(k => !(k.nominal > 0))) return toast('Nominal kas khusus harus > 0', 'error');
+        if (kaskus.some(k => !(k.nominal > 0))) return toast('Nominal setoran harus > 0', 'error');
         /* nominal per tagihan: hasil edit manual (cicil) bila ada, else nilai tampil
            (angsuran bulan berjalan) — server menolak melebihi sisa riil */
         const items = dipilih.map(t => {
@@ -2328,7 +2410,7 @@ async function pageJurnal() {
         try {
           r = await API.post('/api/jurnal', payload);
           const nT = JPILIH.size, nK = kaskus.length;
-          toast((nT ? `${nT} tagihan` : '') + (nT && nK ? ' + ' : '') + (nK ? `${nK} kas khusus` : '') + ` tercatat — total ${fmt(r.total)}`);
+          toast((nT ? `${nT} tagihan` : '') + (nT && nK ? ' + ' : '') + (nK ? `${nK} setoran` : '') + ` tercatat — total ${fmt(r.total)}`);
           STATE.jurnal.tanggal = payload.tanggal;
         } catch (e) { return toast(e.message, 'error'); }
         finally { lepas(); }
@@ -2659,6 +2741,7 @@ function jurnalFormKosongkan() {
     JNOM_AUTO = false;
     JPILIH = new Set(); JKASKUS = []; JTAGIHAN = []; JNANTI = []; JNOM_OVR = {};
     JLUNAS = 0; JEMPTY = ''; JCUR = null;
+    JNANTI_ON = false;
     keranjangHapus();                          /* draf keranjang selesai — entry sudah jadi */
     jurnalTagihanSelect(null, null);
     jurnalAkunSelect('masuk', '');
@@ -8871,7 +8954,7 @@ async function pageSuratTagihan() {
               <td class="num">${i + 1}</td>
               <td>${esc(r.label)}</td>
               <td class="num">Rp ${angkaKw(r.tampil_sisa !== undefined && r.tampil_sisa !== null ? r.tampil_sisa : r.sisa)}</td>
-              <td class="ket">${statusTxt(r.status)}</td>
+              <td class="ket">${r.tunggakan ? `<span class="st-tunggakan">Tunggakan</span> ` : ''}${statusTxt(r.status)}</td>
             </tr>`).join('')}
           </tbody>
           <tfoot>

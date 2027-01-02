@@ -633,6 +633,9 @@ canvas.chart { width: 100%; display: block; }
 .tagihan-next { padding: 8px 9px 2px; font-size: 11.5px; color: var(--muted); border-top: 1px dashed var(--border); margin-top: 4px; }
 .tagihan-item.ti-nanti { opacity: .62; cursor: default; }
 .tagihan-item.ti-nanti:hover { background: transparent; }
+/* sakelar "Tagihan Bulan Berikutnya" aktif → tagihan periode depan ikut bisa dicentang */
+.tagihan-item.ti-nanti.nanti-bisa { opacity: 1; cursor: pointer; }
+.tagihan-item.ti-nanti.nanti-bisa:hover { background: var(--surface-2); }
 
 /* ---------------- KERANJANG KAS MASUK (draf sebelum entry) ---------------- */
 .keranjang-box {
@@ -705,6 +708,11 @@ canvas.chart { width: 100%; display: block; }
   transition: all .15s;
 }
 .kaskus-row .chip:hover { border-color: var(--green-500); color: var(--gold); }
+/* chip sakelar aktif (mis. "Tagihan Bulan Berikutnya") — meniru gaya .preset-row .chip.on */
+.kaskus-row .chip.on {
+  background: var(--gold); border-color: var(--gold); color: #fff;
+  box-shadow: 0 2px 6px rgba(0,0,0,.35);
+}
 
 /* ---------------- SAKELAR INFO WA WALI (kas masuk) ---------------- */
 .wa-wali-row { margin-top: 12px; }
@@ -1638,6 +1646,21 @@ tbody tr:hover td.rc-belum { background: #fee2e2; }
 .surat-tbl .num { text-align: center; }
 .surat-tbl td.num:not(:first-child) { text-align: right; font-variant-numeric: tabular-nums; }
 .surat-tbl .ket { text-align: center; color: var(--green-800); font-weight: 600; font-size: 12.5px; }
+/* penanda baris tunggakan (periode sebelum bulan berjalan) — label tahun juga
+   ikut ditulis backend, mis. "SPP Januari 2026" supaya tak tertukar tahun ini */
+.surat-tbl .st-tunggakan {
+  display: inline-block;
+  padding: 0 6px;
+  border: 1px solid #b45309;
+  border-radius: 4px;
+  background: #fef3c7;
+  color: #92400e;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: .2px;
+  -webkit-print-color-adjust: exact;
+  print-color-adjust: exact;
+}
 .surat-tbl tfoot td {
   background: #eef6ff;
   border-top: 2px solid var(--green-800);
