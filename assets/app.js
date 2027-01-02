@@ -6517,6 +6517,20 @@ function insSelTeks(leaf, b, i) {
   const n = insHitung(b, leaf.id);
   return n ? insAngka(Math.round(n)) : '-';
 }
+/** Nilai sel baris JUMLAH: jumlah seluruh baris utk kolom angka ('num' & 'calc'),
+ *  null utk kolom No/teks (dibiarkan kosong) */
+function insNilaiJumlah(leaf, baris) {
+  if (!leaf || (leaf.t !== 'num' && leaf.t !== 'calc')) { return null; }
+  let s = 0;
+  (baris || []).forEach(b => { s += leaf.t === 'num' ? insNum(b, leaf.id) : insHitung(b, leaf.id); });
+  return s;
+}
+/** teks siap gambar/cetak utk sel baris JUMLAH — '' bila kolom bukan angka atau jumlahnya 0 */
+function insTeksJumlah(leaf, baris) {
+  const n = insNilaiJumlah(leaf, baris);
+  if (n === null || !n) { return ''; }
+  return insAngka(Math.round(n * 100) / 100);
+}
 function insParse(teks, t) {
   if (t === 'text') { return String(teks || '').trim(); }
   let s = String(teks || '').trim();
@@ -6592,6 +6606,24 @@ function insBukaGrid(wrap, baris, onDirty, opt) {
     while (data.length <= r) { data.push({ nama: '', c: {} }); }
   }
 
+  /* ---- baris JUMLAH (opt.total): baris ringkas di bawah baris terakhir, berisi
+     jumlah tiap kolom angka. Hanya tampilan — BUKAN data: tidak bisa dipilih,
+     diedit, ditempel, maupun ikut tersimpan/impor ---- */
+  const adaTotal = () => o.total === true && data.length > 0;
+  /** indeks baris DATA dari koordinat Y isi kanvas — null bila menimpa baris JUMLAH */
+  function barisDariY(my) {
+    let r = Math.floor((my - headH) / INS_H_ROW);
+    if (adaTotal()) {
+      if (r === data.length) { return null; }
+      if (r > data.length) { r--; }        /* baris kosong di bawah JUMLAH → indeks baris data */
+    }
+    return r;
+  }
+  /** Y baris utk indeks baris data r — baris JUMLAH menempati 1 slot sendiri */
+  function yBaris(r) {
+    return headH + ((adaTotal() && r >= data.length) ? r + 1 : r) * INS_H_ROW;
+  }
+
   /** gambar 1 sel header pada konteks cc; x = posisi kiri sel (tanpa geser)
    *  — gaya sama dgn Excel: biru pekat + teks putih tebal (kolom identitas &
    *  kolom beku No/Nama lebih gelap, gaji pokok & tunjangan biru lebih muda) */
@@ -6619,7 +6651,11 @@ function insBukaGrid(wrap, baris, onDirty, opt) {
    *  (nC = semua kolom untuk kanvas utama; freezeN = hanya kolom beku untuk overlay) */
   function gambarKe(cc, lebar, batas) {
     const dpr = window.devicePixelRatio || 1;
-    const nTampil = Math.max(data.length, sel.r + 1, selAkhir ? selAkhir.r + 1 : 0, 1);
+    const total = adaTotal();
+    /* baris JUMLAH menempati 1 slot sendiri setelah baris data → nTampil +1 */
+    const nTampil = Math.max(data.length, sel.r + 1, selAkhir ? selAkhir.r + 1 : 0, 1) + (total ? 1 : 0);
+    const teksTotal = total ? leaves.map(l =>
+      (l.id === 'nama' ? 'JUMLAH (' + data.length + ' baris)' : (l.t === 'no' ? 'Σ' : insTeksJumlah(l, data)))) : null;
     const H = headH + nTampil * INS_H_ROW + 2;
     const wPx = Math.round(lebar * dpr), hPx = Math.round(H * dpr);
     if (cc.canvas.width !== wPx || cc.canvas.height !== hPx) {
@@ -6649,15 +6685,36 @@ function insBukaGrid(wrap, baris, onDirty, opt) {
 
     cc.font = '11.5px Arial';
     cc.textBaseline = 'middle';
-    for (let r = 0; r < nTampil; r++) {
-      const y = headH + r * INS_H_ROW;
+    for (let i = 0; i < nTampil; i++) {
+      const kiniTotal = total && i === data.length;      /* slot baris JUMLAH */
+      const r = (total && i > data.length) ? i - 1 : i;  /* indeks baris data utk slot visual ini */
+      const y = headH + i * INS_H_ROW;
       const zebra = r % 2 === 1;                       /* baris ganjil genap bergantian */
-      if (r >= data.length) { cc.fillStyle = '#fcfcfd'; cc.fillRect(0, y, lebar, INS_H_ROW); }
+      if (kiniTotal) { cc.fillStyle = '#dbeafe'; cc.fillRect(0, y, lebar, INS_H_ROW); }
+      else if (r >= data.length) { cc.fillStyle = '#fcfcfd'; cc.fillRect(0, y, lebar, INS_H_ROW); }
       else if (zebra) { cc.fillStyle = '#f5f9ff'; cc.fillRect(0, y, lebar, INS_H_ROW); }
       const b = data[r];
+      cc.font = kiniTotal ? '700 11.5px Arial' : '11.5px Arial';
       for (let c = 0; c < nC && c < batas; c++) {
         const leaf = leaves[c];
         const x = xOf[c], w = leaf.w;
+        if (kiniTotal) {
+          /* baris JUMLAH: Σ pada No, label pada Nama, jumlah pada kolom angka, sisanya kosong */
+          const tt = teksTotal[c];
+          if (!tt) { continue; }
+          cc.fillStyle = '#0d47a1';
+          if (leaf.t === 'text') {
+            cc.textAlign = 'left';
+            insPotong(cc, tt, x + 6, y + INS_H_ROW / 2, w - 10);
+          } else if (leaf.t === 'no') {
+            cc.textAlign = 'center';
+            cc.fillText(tt, x + w / 2, y + INS_H_ROW / 2);
+          } else {
+            cc.textAlign = 'right';
+            cc.fillText(tt, x + w - 6, y + INS_H_ROW / 2);
+          }
+          continue;
+        }
         if (leaf.t === 'calc') { cc.fillStyle = '#e6f0fc'; cc.fillRect(x, y, w, INS_H_ROW); }   /* hasil hitung otomatis */
         else if (leaf.t === 'no') { cc.fillStyle = '#e9eff8'; cc.fillRect(x, y, w, INS_H_ROW); } /* kolom No */
         const teks = r < data.length ? insSelTeks(leaf, b, r) : (leaf.t === 'no' ? String(r + 1) : '');
@@ -6676,13 +6733,14 @@ function insBukaGrid(wrap, baris, onDirty, opt) {
           cc.fillText(teks, x + w - 6, y + INS_H_ROW / 2);
         }
       }
-      cc.strokeStyle = '#e2e8f0';
+      cc.strokeStyle = kiniTotal ? '#0d47a1' : '#e2e8f0';   /* pemisah tebal di atas baris JUMLAH */
       cc.lineWidth = 1;
       cc.beginPath();
       cc.moveTo(0, y + 0.5);
       cc.lineTo(lebar, y + 0.5);
       cc.stroke();
     }
+    cc.font = '11.5px Arial';
 
     cc.strokeStyle = '#94a3b8';
     cc.lineWidth = 1;
@@ -6697,7 +6755,7 @@ function insBukaGrid(wrap, baris, onDirty, opt) {
        kanvas utama & overlay beku — bagian di luar lebar kanvas dipotong ([0,lebar]) */
     const R = rentang();
     if (R) {
-      const y0 = headH + R.r0 * INS_H_ROW, y1 = headH + (R.r1 + 1) * INS_H_ROW;
+      const y0 = yBaris(R.r0), y1 = yBaris(R.r1) + INS_H_ROW;
       const xA = xOf[R.c0], xB = xOf[R.c1] + leaves[R.c1].w;
       const fx0 = Math.max(0, Math.min(xA, lebar)), fx1 = Math.max(0, Math.min(xB, lebar));
       const tunggal = (R.r0 === R.r1 && R.c0 === R.c1);
@@ -6710,7 +6768,7 @@ function insBukaGrid(wrap, baris, onDirty, opt) {
           cc.strokeRect(fx0 + 1, y0 + 1, fx1 - fx0 - 2, y1 - y0 - 2);
         }
         if (sel.c < batas && sel.r >= 0 && sel.r < nTampil) {
-          const xs = xOf[sel.c], ys = headH + sel.r * INS_H_ROW;
+          const xs = xOf[sel.c], ys = yBaris(sel.r);
           if (xs >= 0 && xs + leaves[sel.c].w <= lebar) {
             if (tunggal) {
               cc.fillStyle = 'rgba(37,99,235,0.12)';
@@ -6858,7 +6916,7 @@ function insBukaGrid(wrap, baris, onDirty, opt) {
   function posEdit() {
     const s = (freezeN > 0 && sel.c < freezeN) ? (wrap.scrollLeft || 0) : 0;
     inp.style.left = (xOf[sel.c] + s) + 'px';
-    inp.style.top = (headH + sel.r * INS_H_ROW) + 'px';
+    inp.style.top = yBaris(sel.r) + 'px';
     inp.style.width = leaves[sel.c].w + 'px';
     inp.style.height = INS_H_ROW + 'px';
   }
@@ -6915,7 +6973,7 @@ function insBukaGrid(wrap, baris, onDirty, opt) {
   }
   /** gulir agar sel (r,c) terlihat: di bawah strip header beku & setelah kolom beku */
   function tampilkan(r, c) {
-    const y = headH + r * INS_H_ROW;
+    const y = yBaris(r);
     const top = wrap.scrollTop, h = wrap.clientHeight;
     /* baris harus berada DI BAWAH strip header beku — jangan sampai tersembunyi */
     if (y < top + headH) { wrap.scrollTop = Math.max(0, y - headH); }
@@ -6956,7 +7014,8 @@ function insBukaGrid(wrap, baris, onDirty, opt) {
       wrap.focus();
       return;
     }
-    const r = Math.floor((my - headH) / INS_H_ROW);
+    const r = barisDariY(my);
+    if (r === null) { return; }                 // baris JUMLAH — tampilan saja, bukan sel data
     const c = kolomDariX(mx);
     /* sel sama diklik lagi (tanpa seret) → langsung membuka editor: mengubah tulisan
        sel teks cukup klik sekali untuk memilih lalu klik lagi / ketik / klik ganda.
@@ -6984,7 +7043,8 @@ function insBukaGrid(wrap, baris, onDirty, opt) {
     const z = cssZoom();
     const mx = (e.clientX - rect.left) / z, my = (e.clientY - rect.top) / z;
     if (my < (wrap.scrollTop || 0) + headH) { return; }        // di area header — tahan dulu
-    let r = Math.floor((my - headH) / INS_H_ROW);
+    let r = barisDariY(my);
+    if (r === null) { r = data.length - 1; }    // menimpa baris JUMLAH → tahan di baris terakhir
     r = Math.max(0, Math.min(r, Math.max(data.length - 1, 0)));
     const c = kolomDariX(mx);
     const end = selAkhir || sel;
@@ -6994,7 +7054,12 @@ function insBukaGrid(wrap, baris, onDirty, opt) {
   });
   dengar('mouseup', () => { seret = false; });
   dengar('mouseleave', () => { seret = false; });
-  dengar('dblclick', e => { if (e.target === inp) { return; } mulaiEdit(); });
+  dengar('dblclick', e => {
+    if (e.target === inp) { return; }
+    const rectZ = cv.getBoundingClientRect();
+    if (barisDariY((e.clientY - rectZ.top) / cssZoom()) === null) { return; }   // baris JUMLAH
+    mulaiEdit();
+  });
   dengar('keydown', e => {
     if (e.target === inp) { return; }
     /* salin rentang (Ctrl/Cmd+C) — TSV siap ditempel ke Excel */
@@ -7245,8 +7310,9 @@ function insBukaGrid(wrap, baris, onDirty, opt) {
   return api;
 }
 
-/** Cetak grid spreadsheet (rekap insentif / data guru) — F4 landscape margin 0,3 cm */
-async function cetakGrid(leaves, head, baris, judul, info, toastTeks) {
+/** Cetak grid spreadsheet (rekap insentif / data guru) — F4 landscape margin 0,3 cm
+ *  opt.total = tampilkan baris JUMLAH (jumlah tiap kolom angka) di bawah baris data */
+async function cetakGrid(leaves, head, baris, judul, info, toastTeks, opt) {
   baris = Array.isArray(baris) ? baris : [];
   if (!baris.length) { return toast('Tidak ada baris untuk dicetak', 'error'); }
   const set = (typeof GJ !== 'undefined' && GJ && GJ.profil) || {};
@@ -7268,6 +7334,13 @@ async function cetakGrid(leaves, head, baris, judul, info, toastTeks) {
     }).join('');
     return `<tr>${tds}</tr>`;
   }).join('');
+  /* baris JUMLAH (opt.total): Σ pada No, label pada Nama, jumlah pada kolom angka */
+  const barisTotal = (opt || {}).total === true ? `<tr class="tot">${leaves.map(l => {
+    const teks = l.id === 'nama' ? 'JUMLAH (' + baris.length + ' baris)'
+      : (l.t === 'no' ? 'Σ' : insTeksJumlah(l, baris));
+    const cls = l.t === 'no' ? 'mid' : (l.t === 'text' ? 'txt' : 'num');
+    return `<td class="${cls}">${esc(teks)}</td>`;
+  }).join('')}</tr>` : '';
   const w = window.open('', '_blank');
   if (!w) { return toast('Jendela cetak diblokir browser — izinkan pop-up lalu coba lagi', 'error'); }
   const doc = w.document;
@@ -7289,6 +7362,7 @@ td.mid { text-align:center; }
 td.txt { text-align:left; white-space:normal; word-break:break-word; }
 .muted { color:#94a3b8; }
 tbody tr:nth-child(even) td { background:#f5f9ff; }
+tr.tot td { background:#dbeafe !important; font-weight:700; color:#0d47a1; }
 </style></head><body>
 <div class="print-head">
   <h2>${esc(set.nama_pesantren || '')}</h2>
@@ -7298,7 +7372,7 @@ tbody tr:nth-child(even) td { background:#f5f9ff; }
 <table>
 <colgroup>${cols}</colgroup>
 <thead>${headRows.join('')}</thead>
-<tbody>${rows}</tbody>
+<tbody>${rows}${barisTotal}</tbody>
 </table>
 </body></html>`);
   doc.close();
@@ -7311,7 +7385,8 @@ async function cetakRekapInsentif(periode, baris) {
   return cetakGrid(INS_LEAVES, INS_HEAD, baris,
     'REKAP INSENTIF — ' + periodeLabel(periode).toUpperCase(),
     (Array.isArray(baris) ? baris.length : 0) + ' baris · Dicetak ' + tglLabel(today()),
-    'Membuka cetak rekap insentif ' + periodeLabel(periode) + ' — F4 landscape, margin 0,3 cm');
+    'Membuka cetak rekap insentif ' + periodeLabel(periode) + ' — F4 landscape, margin 0,3 cm',
+    { total: true });
 }
 
 async function insInitTab(f) {
@@ -7369,7 +7444,7 @@ async function insInitTab(f) {
       /* urutkan PER KELOMPOK (bukan abjad) — lihat urutBarisRekap() */
       baris = urutBarisRekap(baris);
       host.innerHTML = '';
-      grid = insBukaGrid(host, baris, tandaiKotor);
+      grid = insBukaGrid(host, baris, tandaiKotor, { total: true });
       if (salinanDari) {
         setStatus('Draf salinan dari ' + periodeLabel(salinanDari) + ' — belum disimpan');
       } else {
@@ -7517,7 +7592,9 @@ function exportGuruExcel(barisSemua, catatan) {
       return a.localeCompare(b, 'id');
     });
 
-  const KOL_TOTAL = new Set([...INS_SUM_RAW, ...INS_SUM_CALC, 'potn', 'pot2n', 'pot3n', 'tseb', 'tses']);
+  /* baris TOTAL: semua kolom angka (Vol, Satuan, Jumlah, Potongan, Total) dijumlah —
+     kolom No & teks (Nama, Jenis, Jabatan) dibiarkan kosong */
+  const KOL_TOTAL = new Set(GRU_LEAVES.filter(l => l.t === 'num' || l.t === 'calc').map(l => l.id));
   const maxR = GRU_HEAD.reduce((m, h) => Math.max(m, h.r1), -1) + 1;
   const nC = GRU_LEAVES.length;
   const rowHead0 = 3;              /* 0 judul · 1 info · 2 pemisah · 3.. header */
